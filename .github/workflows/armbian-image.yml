@@ -187,19 +187,20 @@ jobs:
         working-directory: build
         run: |
           set -e
-          # (1) EOL 检查绕过：config-prepare.sh 里那句 exit
+          # (1) EOL 检查绕过：将 jammy 分支的 exit 替换为 true
           f1="lib/functions/main/config-prepare.sh"
-          sed -i '/jammy.*end of life/s/^/# DISABLED: /' "$f1"
-          echo "--- (1) EOL check ---"; grep -n 'jammy' "$f1" || true
+          perl -i -0pe 's/jammy\)\n(\s+)exit_with_target_not_supported_error.*?\n\1;;/jammy)\n${1}true # DISABLED: jammy EOL check bypassed\n${1};;/' "$f1"
+          echo "--- (1) EOL check ---"; grep -A2 'jammy)' "$f1"
 
           # (2) DISTRIBUTION 判定：把 jammy 加进 Ubuntu 正则
           f2="lib/functions/configuration/main-config.sh"
-          sed -i -E 's/\^(noble\|resolute)\$/(noble|resolute|jammy)/' "$f2"
-          echo "--- (2) DISTRIBUTION regex ---"; grep -n 'noble|resolute' "$f2"
+          sed -i -E 's#\^?\(noble\|resolute\)\$?#(noble|resolute|jammy)#' "$f2"
+          echo "--- (2) DISTRIBUTION regex ---"; grep -n 'noble|resolute|jammy' "$f2"
+          grep -q 'noble|resolute|jammy' "$f2" || { echo "FATAL: DISTRIBUTION patch failed"; exit 1; }
 
-          # (3) keyring + sources.list 两处 case 白名单：noble|resolute -> 加 jammy
+          # (3) keyring + sources.list 两处 case 白名单：noble | resolute -> jammy | noble | resolute
           f3="lib/functions/rootfs/distro-specific.sh"
-          sed -i -E 's/\bnoble \| resolute\b/jammy | noble | resolute/g' "$f3"
+          sed -i -E 's/noble \| resolute/jammy | noble | resolute/g' "$f3"
           echo "--- (3) keyring/sources case ---"; grep -n 'jammy | noble | resolute' "$f3"
           
       - name: Build the image
