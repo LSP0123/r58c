@@ -180,8 +180,8 @@ jobs:
           cat build/config/boards/lz-rk58ch.csc
 
           # 在最后追加：解锁 jammy 构建（标记为 community supported）
-        #  mkdir -p build/config/distributions/jammy
-        #  echo "csc" > build/config/distributions/jammy/support
+          mkdir -p build/config/distributions/jammy
+          echo "csc" > build/config/distributions/jammy/support
           
       - name: Patch Armbian - treat jammy as Ubuntu
         working-directory: build
