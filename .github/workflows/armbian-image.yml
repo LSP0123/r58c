@@ -179,6 +179,10 @@ jobs:
           printf '}\n' >> build/config/boards/lz-rk58ch.csc
           cat build/config/boards/lz-rk58ch.csc
 
+          # 在最后追加：解锁 jammy 构建（标记为 community supported）
+          mkdir -p build/config/distributions/jammy
+          echo "csc" > build/config/distributions/jammy/support
+
       - name: Build the image
         working-directory: build
         run: |
