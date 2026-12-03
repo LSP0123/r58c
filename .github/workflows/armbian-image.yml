@@ -179,50 +179,6 @@ jobs:
           printf '}\n' >> build/config/boards/lz-rk58ch.csc
           cat build/config/boards/lz-rk58ch.csc
 
-          # 在最后追加：解锁 jammy 构建（标记为 community supported）
-          mkdir -p build/config/distributions/jammy
-          echo "csc" > build/config/distributions/jammy/support
-          
-      - name: Patch Armbian - fully enable jammy (Ubuntu 22.04)
-        working-directory: build
-        run: |
-          set -euo pipefail
-
-          # ---------- (1) EOL 检查绕过 ----------
-          f1="lib/functions/main/config-prepare.sh"
-          if [ ! -f "$f1" ]; then
-            echo "FATAL: $f1 not found"; exit 1
-          fi
-          # 检查文件中是否存在 jammy) 分支
-          if grep -q 'jammy)' "$f1"; then
-            # 找到 jammy) 所在行号
-            line_num=$(grep -n 'jammy)' "$f1" | head -1 | cut -d: -f1)
-            # 在该行到下一个 ;; 之间，注释掉包含 exit_with_target_not_supported_error 的行
-            sed -i "${line_num},/;;/{/exit_with_target_not_supported_error/s/^/# DISABLED: /}" "$f1"
-            echo "--- (1) EOL check patched ---"
-          else
-            echo "--- (1) WARNING: 'jammy)' not found in $f1, skipping EOL patch ---"
-          fi
-          # 显示修改后的相关行（不因 grep 无匹配而退出）
-          grep -A2 'jammy)' "$f1" || echo "(no jammy lines to show)"
-
-          # ---------- (2) DISTRIBUTION 判定 ----------
-          f2="lib/functions/configuration/main-config.sh"
-          if [ ! -f "$f2" ]; then
-            echo "FATAL: $f2 not found"; exit 1
-          fi
-          sed -i -E 's#\^?\(noble\|resolute\)\$?#(noble|resolute|jammy)#' "$f2"
-          echo "--- (2) DISTRIBUTION regex ---"
-          grep -n 'noble|resolute|jammy' "$f2" || { echo "FATAL: DISTRIBUTION patch failed"; exit 1; }
-
-          # ---------- (3) keyring + sources.list 白名单 ----------
-          f3="lib/functions/rootfs/distro-specific.sh"
-          if [ ! -f "$f3" ]; then
-            echo "FATAL: $f3 not found"; exit 1
-          fi
-          sed -i -E 's/noble \| resolute/jammy | noble | resolute/g' "$f3"
-          echo "--- (3) keyring/sources case ---"
-          grep -n 'jammy | noble | resolute' "$f3" || { echo "FATAL: keyring patch failed"; exit 1; }
           
       - name: Build the image
         working-directory: build
