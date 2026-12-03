@@ -180,9 +180,23 @@ jobs:
           cat build/config/boards/lz-rk58ch.csc
 
           # 在最后追加：解锁 jammy 构建（标记为 community supported）
-          mkdir -p build/config/distributions/jammy
-          echo "csc" > build/config/distributions/jammy/support
-
+        #  mkdir -p build/config/distributions/jammy
+        #  echo "csc" > build/config/distributions/jammy/support
+          
+      - name: Patch Armbian - treat jammy as Ubuntu
+        working-directory: build
+        run: |
+            f="lib/functions/configuration/main-config.sh"
+            # 确认文件存在
+            if [ ! -f "$f" ]; then
+              echo "ERROR: $f not found" >&2
+              exit 1
+            fi
+            # 把正则 ^(noble|resolute)$ 改为 (noble|resolute|jammy)
+            sed -i -E 's/\^\(noble\|resolute\)\$/(noble|resolute|jammy)/' "$f"
+            # 验证修改
+            grep -n 'noble|resolute' "$f"
+          
       - name: Build the image
         working-directory: build
         run: |
