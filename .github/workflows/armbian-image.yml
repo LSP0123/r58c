@@ -23,6 +23,7 @@ on:
         options:
           - bookworm
           - trixie
+          - jammy
           - noble
           - resolute
       kernel_repo:
