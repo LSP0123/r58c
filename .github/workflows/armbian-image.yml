@@ -183,19 +183,24 @@ jobs:
           mkdir -p build/config/distributions/jammy
           echo "csc" > build/config/distributions/jammy/support
           
-      - name: Patch Armbian - treat jammy as Ubuntu
+      - name: Patch Armbian - fully enable jammy (Ubuntu 22.04)
         working-directory: build
         run: |
-            f="lib/functions/configuration/main-config.sh"
-            # 确认文件存在
-            if [ ! -f "$f" ]; then
-              echo "ERROR: $f not found" >&2
-              exit 1
-            fi
-            # 把正则 ^(noble|resolute)$ 改为 (noble|resolute|jammy)
-            sed -i -E 's/\^\(noble\|resolute\)\$/(noble|resolute|jammy)/' "$f"
-            # 验证修改
-            grep -n 'noble|resolute' "$f"
+          set -e
+          # (1) EOL 检查绕过：config-prepare.sh 里那句 exit
+          f1="lib/functions/main/config-prepare.sh"
+          sed -i '/jammy.*end of life/s/^/# DISABLED: /' "$f1"
+          echo "--- (1) EOL check ---"; grep -n 'jammy' "$f1" || true
+
+          # (2) DISTRIBUTION 判定：把 jammy 加进 Ubuntu 正则
+          f2="lib/functions/configuration/main-config.sh"
+          sed -i -E 's/\^(noble\|resolute)\$/(noble|resolute|jammy)/' "$f2"
+          echo "--- (2) DISTRIBUTION regex ---"; grep -n 'noble|resolute' "$f2"
+
+          # (3) keyring + sources.list 两处 case 白名单：noble|resolute -> 加 jammy
+          f3="lib/functions/rootfs/distro-specific.sh"
+          sed -i -E 's/\bnoble \| resolute\b/jammy | noble | resolute/g' "$f3"
+          echo "--- (3) keyring/sources case ---"; grep -n 'jammy | noble | resolute' "$f3"
           
       - name: Build the image
         working-directory: build
