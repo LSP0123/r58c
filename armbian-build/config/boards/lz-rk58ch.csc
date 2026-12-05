@@ -89,3 +89,79 @@ function post_family_tweaks__lz_rk58ch_touch_wake_helper() {
 
 	return 0
 }
+
+# Bluetooth: the vendor rfkill_bt driver (hci_rk.c / BT_ROCKCHIP) resets
+# the BT chip when GNOME turns off Bluetooth (rfkill_rk_set_power ->
+# rk_shutdown pulls the reset GPIO), making re-enable impossible (HCI
+# command 0x1003 timeout -110). This is a vendor driver bug, not a DTS
+# error -- the BT,reset_gpio and uart_rts_gpios properties are required
+# for chip initialization and cannot be removed.
+#
+# Fix: deploy a bluetooth-hciattach service following the Armbian official
+# pattern (same as Mekotronics R58X Pro / Orange Pi 5: RK3588 + AP6256 +
+# /dev/ttyS6 + bcm43xx). The service:
+# 1. Unbinds the vendor rfkill_bt driver (prevents chip reset on GNOME off)
+# 2. GPIO-resets the chip (toggle GPIO0_C6 = gpio 22) for clean state
+# 3. Runs hciattach on UART6 (bcm43xx, 1500000, flow nosleep)
+#
+# With the vendor driver unbound, bluez controls the radio natively and
+# GNOME BT on/off works without any chip reset. Validated on hardware.
+function post_family_tweaks_bsp__lz_rk58ch_bluetooth_hciattach() {
+	display_alert "$BOARD" "Installing bluetooth-hciattach service" "info"
+	: "${destination:?destination is not set}"
+
+	declare script_dir="/usr/local/sbin"
+	run_host_command_logged mkdir -pv "${destination}${script_dir}"
+	declare script_path="${script_dir}/bluetooth-hciattach.sh"
+
+	cat <<- BT_HCIATTACH_SCRIPT > "${destination}${script_path}"
+		#!/bin/bash
+		# Unbind vendor rfkill_bt driver: it resets the BT chip when
+		# GNOME turns off Bluetooth. With the driver unbound, bluez
+		# controls the radio natively and on/off works.
+		if [ -d /sys/bus/platform/drivers/rfkill_bt/wireless-bluetooth ]; then
+		    echo wireless-bluetooth > /sys/bus/platform/drivers/rfkill_bt/unbind 2>/dev/null
+		    sleep 1
+		fi
+		# GPIO reset: toggle BT reset pin (GPIO0_C6 = gpio 22)
+		if [ ! -d /sys/class/gpio/gpio22 ]; then
+		    echo 22 > /sys/class/gpio/export 2>/dev/null
+		    sleep 1
+		fi
+		echo out > /sys/class/gpio/gpio22/direction 2>/dev/null
+		echo 1 > /sys/class/gpio/gpio22/value 2>/dev/null
+		sleep 1
+		echo 0 > /sys/class/gpio/gpio22/value 2>/dev/null
+		sleep 2
+		echo 1 > /sys/class/gpio/gpio22/value 2>/dev/null
+		sleep 1
+		echo 22 > /sys/class/gpio/unexport 2>/dev/null
+		# Attach BT chip via UART6
+		hciattach -n /dev/ttyS6 bcm43xx 1500000 flow nosleep
+	BT_HCIATTACH_SCRIPT
+	run_host_command_logged chmod -v +x "${destination}${script_path}"
+
+	cat <<- BT_HCIATTACH_SERVICE > "$destination"/lib/systemd/system/bluetooth-hciattach.service
+		[Unit]
+		Description=LX-R58CH V10 Bluetooth HCIAttach fix
+		After=network.target
+		StartLimitIntervalSec=0
+
+		[Service]
+		Type=simple
+		ExecStart=${script_path}
+		Restart=on-failure
+		RestartSec=3
+
+		[Install]
+		WantedBy=multi-user.target
+	BT_HCIATTACH_SERVICE
+
+	return 0
+}
+
+function post_family_tweaks__lz_rk58ch_enable_bt_service() {
+	display_alert "$BOARD" "Enabling bluetooth-hciattach service" "info"
+	chroot_sdcard systemctl --no-reload enable "bluetooth-hciattach.service"
+	return 0
+}
