@@ -53,8 +53,8 @@ permissions:
   contents: write   # 发布 release 需要
 
 concurrency:
-  group: image-${{ github.ref }}
-  cancel-in-progress: true
+  group: image-${{ github.ref }}-${{ inputs.release }}
+  cancel-in-progress: false
 
 jobs:
   # 单一入口：取统一的编译开始时间戳，作为 release 标题（yyyymmdd-hhmm）
