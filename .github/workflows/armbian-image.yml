@@ -7,25 +7,18 @@ name: Build Armbian image (manual)
 #   release=trixie、kernel_repo=https://github.com/LSP0123/linux-rockchip、
 #   kernel_branch=rk-6.1-rkr7.2-lz-rk58ch（携带 rk3588-lz-rk58ch.dts 提交）
 #
-# 每次运行产出 4 个变体（matrix 并行）：minimal + desktop(gnome/kde/xfce)。
-# Release 标题 = 本次编译开始时间 yyyymmdd-hhmm（UTC）；镜像以 xz 压缩
-# 直接作为 release 资产上传，压缩选项参考 armbian 官方 distro-build 流程。
-# 单镜像构建约 40~90 分钟，desktop(full tier) 更久。
+# release 支持逗号分隔多选（如 trixie,noble,resolute），matrix 自动展开为
+# release × variant 笛卡尔积并行编译。Release 标题 = 本次编译开始时间
+# yyyymmdd-hhmm（UTC）；镜像以 xz 压缩直接作为 release 资产上传。
 
 on:
   workflow_dispatch:
     inputs:
       release:
-        description: 'Armbian userspace release'
+        description: 'Armbian userspace release(s): comma-separated (e.g. trixie,noble,resolute)'
         required: true
         default: 'trixie'
-        type: choice
-        options:
-          - bookworm
-          - trixie
-          - jammy
-          - noble
-          - resolute
+        type: string
       kernel_repo:
         description: 'Kernel repo containing the DTS commit (fork of armbian/linux-rockchip)'
         required: false
@@ -53,7 +46,7 @@ permissions:
   contents: write   # 发布 release 需要
 
 concurrency:
-  group: image-${{ github.ref }}-${{ inputs.release }}
+  group: image-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -71,7 +64,7 @@ jobs:
           echo "reltitle=$(date -u +'%Y%m%d-%H%M')" >> $GITHUB_OUTPUT
           echo "reldate=$(date -u +'%Y-%m-%d %H:%M UTC')" >> $GITHUB_OUTPUT
 
-  # 依据 variants 输入项筛选 matrix（空 = 全部四个；本次用户指定仅 gnome）
+  # 依据 release × variants 输入项生成 matrix（笛卡尔积并行编译）
   matrix_prep:
     name: Prepare image matrix
     runs-on: ubuntu-latest
@@ -81,29 +74,50 @@ jobs:
       - name: Build matrix JSON
         id: mk
         run: |
-          ALL='[
+          # Parse releases (comma-separated) and variants (comma-separated)
+          RELEASES_RAW=$(echo '${{ inputs.release }}' | tr -d '[:space:]')
+          VARIANTS_RAW=$(echo '${{ inputs.variants }}' | tr -d '[:space:]')
+
+          # Build variant list
+          ALL_VARIANTS='[
             {"variant":"minimal","build_minimal":"yes","build_desktop":"no"},
             {"variant":"desktop-gnome","build_minimal":"no","build_desktop":"yes","desktop_environment":"gnome"},
             {"variant":"desktop-kde","build_minimal":"no","build_desktop":"yes","desktop_environment":"kde-plasma"},
             {"variant":"desktop-xfce","build_minimal":"no","build_desktop":"yes","desktop_environment":"xfce"}
           ]'
-          WANT_CLEAN=$(echo '${{ inputs.variants }}' | tr -d '[:space:]')
-          if [ -z "$WANT_CLEAN" ]; then
-            MATRIX="$ALL"
+
+          if [ -z "$VARIANTS_RAW" ]; then
+            VARIANT_LIST="$ALL_VARIANTS"
           else
-            MATRIX=$(echo "$ALL" | jq -c --arg want "$WANT_CLEAN" '
+            VARIANT_LIST=$(echo "$ALL_VARIANTS" | jq -c --arg want "$VARIANTS_RAW" '
               ($want | split(",") | map(select(length > 0))) as $wanted
                 | [ .[] | select(.variant as $v | ($wanted | any(. == $v or ($v | endswith("-" + .))))) ]
-                ')
+              ')
           fi
+
+          # Build release list
+          RELEASE_LIST=$(echo "$RELEASES_RAW" | jq -R -s 'split(",") | map(select(length > 0))')
+          echo "releases: $(echo "$RELEASE_LIST" | jq -r '. | join(", ")')"
+          echo "variants: $(echo "$VARIANT_LIST" | jq -r '[.[].variant] | join(", ")')"
+
+          # Cross-product: release × variant
+          MATRIX=$(jq -n \
+            --argjson releases "$RELEASE_LIST" \
+            --argjson variants "$VARIANT_LIST" \
+            '[
+              $releases[] as $rel |
+              $variants[] as $var |
+              $var + {"release": $rel}
+            ]')
+
           echo "$MATRIX" | jq -e 'length > 0' >/dev/null || {
-            echo "::error::variants 输入无效，过滤后没有任何变体"; exit 1;
+            echo "::error::matrix 为空，请检查 release/variants 输入"; exit 1;
           }
           echo "matrix=$(echo "$MATRIX" | jq -c .)" >> $GITHUB_OUTPUT
-          echo "selected: $(echo "$MATRIX" | jq -r '[.[].variant] | join(", ")')"
+          echo "selected: $(echo "$MATRIX" | jq -r '.[].release + "/" + .[].variant' | sort | paste -sd, -)"
 
   build-image:
-    name: Image ${{ matrix.variant }}
+    name: Image ${{ matrix.release }}/${{ matrix.variant }}
     needs: [ timestamp, matrix_prep ]
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -204,7 +218,7 @@ jobs:
           ./compile.sh build \
             BOARD=lz-rk58ch \
             BRANCH=vendor \
-            RELEASE=${{ inputs.release }} \
+            RELEASE=${{ matrix.release }} \
             KERNEL_CONFIGURE=no \
             BUILD_MINIMAL=${{ matrix.build_minimal }} \
             BUILD_DESKTOP=${{ matrix.build_desktop }} \
@@ -231,14 +245,14 @@ jobs:
       - name: Upload as workflow artifact (backup)
         uses: actions/upload-artifact@v4
         with:
-          name: armbian-lz-rk58ch-image-${{ matrix.variant }}
+          name: armbian-lz-rk58ch-image-${{ matrix.release }}-${{ matrix.variant }}
           path: release-assets/*
           if-no-files-found: ignore
           retention-days: 7
 
       # 直接发布到 release：每个变体把自己的资产追加到同一个 release
       # （tag=标题=时间戳），ncipollo/release-action 的 allowUpdates 模式
-      # 允许四个并行 job 依次合并资产，全部保留。
+      # 允许并行 job 依次合并资产，全部保留。
       - name: Publish images to GitHub Release
         uses: ncipollo/release-action@v1
         with:
@@ -249,8 +263,8 @@ jobs:
 
             - Build started: ${{ needs.timestamp.outputs.reldate }}
             - Kernel: `${{ inputs.kernel_branch }}` from ${{ inputs.kernel_repo }}
-            - Userspace: ${{ inputs.release }} (vendor branch)
-            - Asset `${{ matrix.variant }}` produced by this run
+            - Userspace: ${{ matrix.release }} (vendor branch)
+            - Asset `${{ matrix.release }}/${{ matrix.variant }}` produced by this run
 
             烧写：`xz -d` 解压后用 dd / balenaEtcher / rkdeveloptool 写入 eMMC 或 SD。
           prerelease: false
@@ -264,7 +278,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: armbian-lz-rk58ch-logs-${{ matrix.variant }}
+          name: armbian-lz-rk58ch-logs-${{ matrix.release }}-${{ matrix.variant }}
           path: |
             build/output/logs/**
             build/logs/**
