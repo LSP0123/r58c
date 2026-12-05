@@ -82,10 +82,137 @@ function post_family_tweaks__lz_rk58ch_bootcmd_root_guard() {
 # lz-wake-helper watches the ILI2511 touchscreen evdev node and, while
 # the panel is blank, injects a KEY_ENTER press through uinput on the
 # first touch-down so the lock screen lights up. Validated on hardware.
+# Deployed as a Python script + systemd service (no deb package needed;
+# .csc hooks write files directly into the image).
 function post_family_tweaks__lz_rk58ch_touch_wake_helper() {
-	display_alert "$BOARD" "Installing touch-to-wake helper deb" "info"
+	display_alert "$BOARD" "Installing touch-to-wake helper" "info"
 
-	install_deb_chroot "${SRC}/packages/lz-wake-helper_1.0-1_all.deb"
+	run_host_command_logged mkdir -pv "${SDCARD}/usr/local/sbin"
+
+	cat <<- WAKE_HELPER_SCRIPT > "${SDCARD}/usr/local/sbin/lz-wake-helper.py"
+		#!/usr/bin/env python3
+		# lz-wake-helper: touch-to-wake shim.
+		# The ILI2511 touch events reach mutter, but a blank (locked)
+		# screen ignores touch-type events: only key-type events
+		# unblank the panel. This daemon watches the touchscreen
+		# evdev node and, while the panel is blank, injects a
+		# KEY_ENTER press through uinput on the first touch-down.
+		import ctypes
+		import fcntl
+		import os
+		import re
+		import select
+		import struct
+		import time
+
+		BL_PATH = "/sys/class/backlight/backlight/bl_power"
+		BLANK = "4"
+		EV_KEY, EV_SYN = 0x01, 0x00
+		BTN_TOUCH = 330
+		KEY_ENTER = 28
+		DEBOUNCE = 2.0
+
+		INPUT_EVENT = struct.Struct("2QHHi")
+
+		def find_touch_dev():
+		    txt = open("/proc/bus/input/devices").read()
+		    blocks = txt.split("\n\n")
+		    for b in blocks:
+		        if "ILI210x Touchscreen" in b:
+		            m = re.search(r"Handlers=.*?(event\d+)", b)
+		            if m:
+		                return "/dev/input/" + m.group(1)
+		    return None
+
+		class uinput_user_dev(ctypes.Structure):
+		    _fields_ = [
+		        ("name", ctypes.c_char * 80),
+		        ("id", ctypes.c_uint16 * 4),
+		        ("ff_effects_max", ctypes.c_uint32),
+		        ("absmax", ctypes.c_int32 * 64),
+		        ("absmin", ctypes.c_int32 * 64),
+		        ("absfuzz", ctypes.c_int32 * 64),
+		        ("absflat", ctypes.c_int32 * 64),
+		    ]
+
+		def make_uinput():
+		    fd = os.open("/dev/uinput", os.O_RDWR | os.O_NONBLOCK)
+		    fcntl.ioctl(fd, 0x40045564, EV_KEY)
+		    fcntl.ioctl(fd, 0x40045565, KEY_ENTER)
+		    dev = uinput_user_dev()
+		    dev.name = b"lz-wake-key"
+		    dev.id[0] = 0x06
+		    os.write(fd, bytes(dev))
+		    fcntl.ioctl(fd, 0x5501, 0)
+		    return fd
+
+		def key_tap(kfd):
+		    now = time.time()
+		    os.write(kfd, INPUT_EVENT.pack(int(now), int((now % 1) * 1e6), EV_KEY, KEY_ENTER, 1))
+		    os.write(kfd, INPUT_EVENT.pack(int(time.time()), 0, EV_SYN, 0, 0))
+		    time.sleep(0.03)
+		    now = time.time()
+		    os.write(kfd, INPUT_EVENT.pack(int(now), int((now % 1) * 1e6), EV_KEY, KEY_ENTER, 0))
+		    os.write(kfd, INPUT_EVENT.pack(int(time.time()), 0, EV_SYN, 0, 0))
+
+		def blank():
+		    try:
+		        return open(BL_PATH).read().strip()
+		    except OSError:
+		        return ""
+
+		def main():
+		    while True:
+		        dev = find_touch_dev()
+		        if dev:
+		            break
+		        time.sleep(2)
+		    t_fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+		    k_fd = make_uinput()
+		    print("watching", dev, flush=True)
+		    last = 0.0
+		    while True:
+		        fds, _, _ = select.select([t_fd], [], [], 30)
+		        if not fds:
+		            continue
+		        try:
+		            data = os.read(t_fd, 24576)
+		        except BlockingIOError:
+		            continue
+		        for off in range(0, len(data) - 15, 24):
+		            _, _, etype, code, value = INPUT_EVENT.unpack_from(data, off)
+		            if etype == EV_KEY and code == BTN_TOUCH and value == 1:
+		                if time.monotonic() - last < DEBOUNCE:
+		                    continue
+		                if blank() == BLANK:
+		                    key_tap(k_fd)
+		                    last = time.monotonic()
+		                    print("wake injected", time.strftime("%T"), flush=True)
+
+		if __name__ == "__main__":
+		    main()
+	WAKE_HELPER_SCRIPT
+	run_host_command_logged chmod -v +x "${SDCARD}/usr/local/sbin/lz-wake-helper.py"
+
+	run_host_command_logged mkdir -pv "${SDCARD}/etc/systemd/system"
+
+	cat <<- WAKE_HELPER_SERVICE > "${SDCARD}/etc/systemd/system/lz-wake-helper.service"
+		[Unit]
+		Description=LX-R58CH Touch-to-Wake Helper
+		After=multi-user.target
+
+		[Service]
+		Type=simple
+		ExecStart=/usr/local/sbin/lz-wake-helper.py
+		Restart=on-failure
+		RestartSec=3
+
+		[Install]
+		WantedBy=multi-user.target
+	WAKE_HELPER_SERVICE
+	run_host_command_logged chmod -v +x "${SDCARD}/etc/systemd/system/lz-wake-helper.service"
+
+	chroot_sdcard systemctl --no-reload enable "lz-wake-helper.service"
 
 	return 0
 }
