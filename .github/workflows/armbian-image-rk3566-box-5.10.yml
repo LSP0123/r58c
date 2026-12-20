@@ -1,7 +1,7 @@
 name: Build Armbian image - RK3566 BOX DEMO V10 5.10 (manual)
 
 # 手动触发，调用 armbian/build 框架为 rk3566-box-demo-v10-hd50 构建 Armbian 镜像
-# （vendor BSP 6.1 内核），并把镜像发布到本仓库的 GitHub Releases。
+# （vendor BSP 5.10 内核），并把镜像发布到本仓库的 GitHub Releases。
 #
 # 默认参数已固化：
 #   release=trixie、kernel_repo=https://github.com/LSP0123/linux-rockchip、
@@ -148,7 +148,7 @@ jobs:
             mkdir -p build/packages
             cp -v armbian-build/packages/*.deb build/packages/
           fi
-          # Kernel: fork branch carrying the board DTS commit (vendor BSP 6.1)
+          # Kernel: fork branch carrying the board DTS commit (vendor BSP 5.10)
           if [ -n "${{ inputs.kernel_repo }}" ]; then
             printf '\n# testing only: use the fork that carries the DTS commit\n' >> build/config/boards/rk3566-box-demo-v10-hd50-5.10.csc
             printf 'function post_family_config__rk3566_box_kernel_source_for_testing() {\n' >> build/config/boards/rk3566-box-demo-v10-hd50-5.10.csc
@@ -209,7 +209,7 @@ jobs:
             Armbian image for **RK3566 BOX DEMO V10** (`rk3566-box-demo-v10-hd50`, Rockchip RK3566)
 
             - Build started: ${{ needs.timestamp.outputs.reldate }}
-            - Kernel: `${{ inputs.kernel_branch }}` from ${{ inputs.kernel_repo }} (vendor BSP 6.1)
+            - Kernel: `${{ inputs.kernel_branch }}` from ${{ inputs.kernel_repo }} (vendor BSP 5.10)
             - Userspace: ${{ matrix.release }} (vendor branch)
             - Asset `${{ matrix.release }}/${{ matrix.variant }}` produced by this run
 
