@@ -1,0 +1,233 @@
+name: Build Armbian image - RK3566 BOX DEMO V10 (manual)
+
+# 手动触发，调用 armbian/build 框架为 rk3566-box-demo-v10-hd50 构建 Armbian 镜像
+# （vendor BSP 6.1 内核），并把镜像发布到本仓库的 GitHub Releases。
+#
+# 默认参数已固化：
+#   release=trixie、kernel_repo=https://github.com/LSP0123/linux-rockchip、
+#   kernel_branch=rk-6.1-rkr7.2-lz-rk3566-box（携带 rk3566-box-demo-v10-hd50.dts）
+#   U-Boot 板级配置在板级 csc 文件里固定指向 LSP0123/u-boot 分支
+#   next-dev-v2024.10-rk3566-box-HD50
+#
+# release 支持逗号分隔多选，matrix 自动展开为 release × variant 笛卡尔积。
+# Release 标题 = 编译开始时间 yyyymmdd-hhmm（UTC）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Armbian userspace release(s): comma-separated (e.g. trixie,noble)'
+        required: true
+        default: 'trixie'
+        type: string
+      kernel_repo:
+        description: 'Kernel repo containing the DTS commit'
+        required: false
+        default: 'https://github.com/LSP0123/linux-rockchip'
+      kernel_branch:
+        description: 'Kernel branch containing the DTS commit'
+        required: false
+        default: 'rk-6.1-rkr7.2-lz-rk3566-box'
+      desktop_tier:
+        description: 'Desktop package tier (minimal/mid/full)'
+        required: false
+        default: 'full'
+        type: choice
+        options:
+          - minimal
+          - mid
+          - full
+      variants:
+        description: 'Image variants: comma list of minimal/desktop-gnome/desktop-kde/desktop-xfce (empty = all four)'
+        required: false
+        default: 'desktop-gnome'
+        type: string
+
+permissions:
+  contents: write   # 发布 release 需要
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  timestamp:
+    name: Determine release timestamp
+    runs-on: ubuntu-latest
+    outputs:
+      reltitle: ${{ steps.ts.outputs.reltitle }}
+      reldate: ${{ steps.ts.outputs.reldate }}
+    steps:
+      - name: Timestamp
+        id: ts
+        run: |
+          echo "reltitle=$(date -u +'%Y%m%d-%H%M')" >> $GITHUB_OUTPUT
+          echo "reldate=$(date -u +'%Y-%m-%d %H:%M UTC')" >> $GITHUB_OUTPUT
+
+  matrix_prep:
+    name: Prepare image matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.mk.outputs.matrix }}
+    steps:
+      - name: Build matrix JSON
+        id: mk
+        run: |
+          # Pure-bash matrix (release x variant): no jq program pitfalls.
+          MATRIX='['
+          sep=''
+          for REL in $(echo '${{ inputs.release }}' | tr ',' ' '); do
+            for VAR in $(echo '${{ inputs.variants }}' | tr ',' ' '); do
+              case "$VAR" in
+                minimal)
+                  ENTRY='{"variant":"minimal","build_minimal":"yes","build_desktop":"no","release":"'"$REL"'"}';;
+                desktop-gnome)
+                  ENTRY='{"variant":"desktop-gnome","build_minimal":"no","build_desktop":"yes","desktop_environment":"gnome","release":"'"$REL"'"}';;
+                desktop-kde)
+                  ENTRY='{"variant":"desktop-kde","build_minimal":"no","build_desktop":"yes","desktop_environment":"kde-plasma","release":"'"$REL"'"}';;
+                desktop-xfce)
+                  ENTRY='{"variant":"desktop-xfce","build_minimal":"no","build_desktop":"yes","desktop_environment":"xfce","release":"'"$REL"'"}';;
+                *)
+                  echo "::error::unknown variant: $VAR"; exit 1;;
+              esac
+              MATRIX="$MATRIX$sep$ENTRY"
+              sep=','
+            done
+          done
+          MATRIX="$MATRIX]"
+          if [ "$MATRIX" = "[]" ]; then
+            echo "::error::matrix 为空，请检查 release/variants 输入"; exit 1
+          fi
+          echo "matrix=$MATRIX" >> $GITHUB_OUTPUT
+
+  build-image:
+    name: Image ${{ matrix.release }}/${{ matrix.variant }}
+    needs: [ timestamp, matrix_prep ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.matrix_prep.outputs.matrix) }}
+    steps:
+      - name: Checkout submission repo
+        uses: actions/checkout@v4
+
+      - name: Pre-flight check for kernel inputs
+        run: |
+          if [ -z "${{ inputs.kernel_repo }}" ]; then
+            echo "::error::kernel_repo 为空。官方 rk-6.1-rkr7.2 分支还没有 rk3566-box-demo-v10-hd50.dts，"
+            echo "::error::请填回 https://github.com/LSP0123/linux-rockchip 后重新运行。"
+            exit 1
+          fi
+
+      - name: Maximize disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet \
+                       /usr/local/graalvm /opt/hostedtoolcache/CodeQL \
+                       /usr/share/swift /usr/local/.ghcup 2>/dev/null || true
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Set up QEMU for cross-arch build
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: all
+
+      - name: Checkout armbian/build (main)
+        uses: actions/checkout@v4
+        with:
+          repository: armbian/build
+          ref: main
+          path: build
+
+      - name: Install the board file (+ kernel source override)
+        run: |
+          cp armbian-build/config/boards/rk3566-box-demo-v10-hd50.csc build/config/boards/
+          if [ -d armbian-build/packages ]; then
+            mkdir -p build/packages
+            cp -v armbian-build/packages/*.deb build/packages/
+          fi
+          # Kernel: fork branch carrying the board DTS commit (vendor BSP 6.1)
+          if [ -n "${{ inputs.kernel_repo }}" ]; then
+            printf '\n# testing only: use the fork that carries the DTS commit\n' >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+            printf 'function post_family_config__rk3566_box_kernel_source_for_testing() {\n' >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+            printf '\tdeclare -g KERNELSOURCE="%s"\n' "${{ inputs.kernel_repo }}" >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+            printf '\tdeclare -g KERNELBRANCH="branch:%s"\n' "${{ inputs.kernel_branch }}" >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+            printf '}\n' >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+          fi
+          # U-Boot override lives in the board csc (post_family_config hook)
+          cat build/config/boards/rk3566-box-demo-v10-hd50.csc
+
+      - name: Build the image
+        working-directory: build
+        run: |
+          EXTRA_ARGS=""
+          if [ "${{ matrix.build_desktop }}" = "yes" ]; then
+            EXTRA_ARGS="DESKTOP_ENVIRONMENT=${{ matrix.desktop_environment }} DESKTOP_TIER=${{ inputs.desktop_tier }}"
+          fi
+          ./compile.sh build \
+            BOARD=rk3566-box-demo-v10-hd50 \
+            BRANCH=vendor \
+            RELEASE=${{ matrix.release }} \
+            KERNEL_CONFIGURE=no \
+            BUILD_MINIMAL=${{ matrix.build_minimal }} \
+            BUILD_DESKTOP=${{ matrix.build_desktop }} \
+            BUILD_STABLE=no \
+            EXPERT=yes \
+            KERNEL_GIT_CACHE_TTL=300 \
+            COMPRESS_OUTPUTIMAGE=sha,xz \
+            $EXTRA_ARGS
+
+      - name: Collect image outputs
+        id: outputs
+        run: |
+          mkdir -p release-assets
+          ls -lh build/output/images/ || true
+          find build/output/images/ -maxdepth 1 -type f \
+            \( -name '*.img.xz' -o -name '*.img.xz.sha' -o -name '*.img' -o -name '*.img.sha' -o -name '*.dtb' \) \
+            -exec cp {} release-assets/ \;
+          echo "files:"; ls -lh release-assets/
+          if [ -z "$(ls release-assets/ 2>/dev/null)" ]; then
+            echo "::warning::未发现镜像产物，跳过发布（仍保留日志 artifact）"
+          fi
+
+      - name: Upload as workflow artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: armbian-rk3566-box-image-${{ matrix.release }}-${{ matrix.variant }}
+          path: release-assets/*
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Publish images to GitHub Release
+        uses: ncipollo/release-action@v1
+        with:
+          tag: ${{ needs.timestamp.outputs.reltitle }}
+          name: ${{ needs.timestamp.outputs.reltitle }}
+          body: |
+            Armbian image for **RK3566 BOX DEMO V10** (`rk3566-box-demo-v10-hd50`, Rockchip RK3566)
+
+            - Build started: ${{ needs.timestamp.outputs.reldate }}
+            - Kernel: `${{ inputs.kernel_branch }}` from ${{ inputs.kernel_repo }} (vendor BSP 6.1)
+            - Userspace: ${{ matrix.release }} (vendor branch)
+            - Asset `${{ matrix.release }}/${{ matrix.variant }}` produced by this run
+
+            烧写：`xz -d` 解压后用 dd / balenaEtcher / rkdeveloptool 写入 eMMC 或 SD。
+          prerelease: false
+          allowUpdates: true
+          removeArtifacts: false
+          updateOnlyUnreleased: false
+          artifacts: release-assets/*
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: armbian-rk3566-box-logs-${{ matrix.release }}-${{ matrix.variant }}
+          path: |
+            build/output/logs/**
+            build/logs/**
+          if-no-files-found: ignore
+          retention-days: 7
