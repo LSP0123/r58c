@@ -116,7 +116,7 @@ jobs:
       - name: Pre-flight check for kernel inputs
         run: |
           if [ -z "${{ inputs.kernel_repo }}" ]; then
-            echo "::error::kernel_repo 为空。官方 rk-6.1-rkr7.2 分支还没有 rk3566-box-demo-v10-hd50.dts，"
+            echo "::error::kernel_repo 为空。官方 rk-5.10-rkr8 分支还没有 rk3566-box-demo-v10-hd50.dts，"
             echo "::error::请填回 https://github.com/LSP0123/linux-rockchip 后重新运行。"
             exit 1
           fi
@@ -143,21 +143,21 @@ jobs:
 
       - name: Install the board file (+ kernel source override)
         run: |
-          cp armbian-build/config/boards/rk3566-box-demo-v10-hd50.csc build/config/boards/
+          cp armbian-build/config/boards/rk3566-box-demo-v10-hd50-5.10.csc build/config/boards/
           if [ -d armbian-build/packages ]; then
             mkdir -p build/packages
             cp -v armbian-build/packages/*.deb build/packages/
           fi
           # Kernel: fork branch carrying the board DTS commit (vendor BSP 6.1)
           if [ -n "${{ inputs.kernel_repo }}" ]; then
-            printf '\n# testing only: use the fork that carries the DTS commit\n' >> build/config/boards/rk3566-box-demo-v10-hd50.csc
-            printf 'function post_family_config__rk3566_box_kernel_source_for_testing() {\n' >> build/config/boards/rk3566-box-demo-v10-hd50.csc
-            printf '\tdeclare -g KERNELSOURCE="%s"\n' "${{ inputs.kernel_repo }}" >> build/config/boards/rk3566-box-demo-v10-hd50.csc
-            printf '\tdeclare -g KERNELBRANCH="branch:%s"\n' "${{ inputs.kernel_branch }}" >> build/config/boards/rk3566-box-demo-v10-hd50.csc
-            printf '}\n' >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+            printf '\n# testing only: use the fork that carries the DTS commit\n' >> build/config/boards/rk3566-box-demo-v10-hd50-5.10.csc
+            printf 'function post_family_config__rk3566_box_kernel_source_for_testing() {\n' >> build/config/boards/rk3566-box-demo-v10-hd50-5.10.csc
+            printf '\tdeclare -g KERNELSOURCE="%s"\n' "${{ inputs.kernel_repo }}" >> build/config/boards/rk3566-box-demo-v10-hd50-5.10.csc
+            printf '\tdeclare -g KERNELBRANCH="branch:%s"\n' "${{ inputs.kernel_branch }}" >> build/config/boards/rk3566-box-demo-v10-hd50-5.10.csc
+            printf '}\n' >> build/config/boards/rk3566-box-demo-v10-hd50-5.10.csc
           fi
           # U-Boot override lives in the board csc (post_family_config hook)
-          cat build/config/boards/rk3566-box-demo-v10-hd50.csc
+          cat build/config/boards/rk3566-box-demo-v10-hd50-5.10.csc
 
       - name: Build the image
         working-directory: build
@@ -167,7 +167,7 @@ jobs:
             EXTRA_ARGS="DESKTOP_ENVIRONMENT=${{ matrix.desktop_environment }} DESKTOP_TIER=${{ inputs.desktop_tier }}"
           fi
           ./compile.sh build \
-            BOARD=rk3566-box-demo-v10-hd50 \
+            BOARD=rk3566-box-demo-v10-hd50-5.10 \
             BRANCH=vendor \
             RELEASE=${{ matrix.release }} \
             KERNEL_CONFIGURE=no \
