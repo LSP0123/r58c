@@ -1,0 +1,76 @@
+name: HD50 DTB check
+
+# 验证 LSP0123/linux-rockchip 分支 rk-6.1-rkr7.2-lz-rk3566-box 上的
+# rk3566-box-demo-v10-hd50.dts 能在 Armbian vendor 内核(rk-6.1-rkr7.2)上
+# 干净编译出 rk3566-box-demo-v10-hd50.dtb，并反编译抽查关键板级节点。
+# 每次修改 DTS 后手动运行一遍（workflow_dispatch）。
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/dtb-check-hd50.yml'
+
+concurrency:
+  group: dtb-check-hd50-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-dtb:
+    name: Build rk3566-box-demo-v10-hd50.dtb
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout submission repo
+        uses: actions/checkout@v4
+
+      - name: Checkout fork kernel branch (carries the DTS + Makefile entry)
+        uses: actions/checkout@v4
+        with:
+          repository: LSP0123/linux-rockchip
+          ref: rk-6.1-rkr7.2-lz-rk3566-box
+          path: kernel
+          fetch-depth: 1
+
+      - name: Verify DTS + Makefile entry present
+        working-directory: kernel
+        run: |
+          test -f arch/arm64/boot/dts/rockchip/rk3566-box-demo-v10-hd50.dts
+          grep -q 'rk3566-box-demo-v10-hd50.dtb' arch/arm64/boot/dts/rockchip/Makefile
+          echo "dts + Makefile entry: OK"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu bison flex libssl-dev bc
+
+      - name: Configure and build the DTB
+        working-directory: kernel
+        run: |
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- rockchip_linux_defconfig
+          # same relative-path rule as upstream: pass path relative to
+          # arch/arm64/boot/dts/ (the %.dtb rule re-prepends $(dtstree)/)
+          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" \
+            rockchip/rk3566-box-demo-v10-hd50.dtb
+
+      - name: Decompile and sanity-check the DTB
+        working-directory: kernel
+        run: |
+          scripts/dtc/dtc -q -I dtb -O dts -o /tmp/check.dts \
+            arch/arm64/boot/dts/rockchip/rk3566-box-demo-v10-hd50.dtb
+          grep -q 'rockchip,rk3566-box-demo-v10-hd50' /tmp/check.dts
+          grep -q 'Rockchip RK3566 BOX DEMO V10 ANDROID Board' /tmp/check.dts
+          grep -q 'es8316' /tmp/check.dts
+          grep -q 'fd655' /tmp/check.dts
+          grep -q 'ir_key1' /tmp/check.dts
+          echo "okay count: $(grep -c 'status = "okay"' /tmp/check.dts)"
+          echo "disabled count: $(grep -c 'status = "disabled"' /tmp/check.dts)"
+          echo "DTB sanity checks passed"
+
+      - name: Upload DTB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rk3566-box-demo-v10-hd50.dtb
+          path: kernel/arch/arm64/boot/dts/rockchip/rk3566-box-demo-v10-hd50.dtb
+          if-no-files-found: error
