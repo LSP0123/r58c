@@ -41,3 +41,18 @@ function pre_update_initramfs__rk3566_box_trim_boot_dtb() {
 	done
 	return 0
 }
+
+# Trim the shared vendor kernel config for this board (appended entries
+# win in Kconfig): the GPU runs on the mainline Panthor DRM KMD (the
+# rk356x gpu node binds "arm,mali-bifrost"), so the vendor Mali kbase DDK
+# (MIDGARD + VALHALL) is unused dead weight in vmlinuz.
+function post_family_config__rk3566_box_kernel_config_trim() {
+	display_alert "$BOARD" "Kernel config trim: vendor Mali kbase off (Panthor GPU stack)" "info"
+	cat >> "${SRC}/config/kernel/linux-rk35xx-vendor.config" << 'EOF'
+# --- rk3566-box-demo-v10-hd50 board trim (appended; later entries win in Kconfig) ---
+# GPU runs on the mainline Panthor DRM KMD (rk356x gpu node binds "arm,mali-bifrost");
+# the vendor Mali kbase DDK (MIDGARD + VALHALL) is unused dead weight in vmlinuz.
+# CONFIG_MALI_MIDGARD is not set
+# CONFIG_MALI_VALHALL is not set
+EOF
+}
