@@ -54,5 +54,11 @@ function post_family_config__rk3566_box_kernel_config_trim() {
 # the vendor Mali kbase DDK (MIDGARD + VALHALL) is unused dead weight in vmlinuz.
 # CONFIG_MALI_MIDGARD is not set
 # CONFIG_MALI_VALHALL is not set
+# The shared vendor config ships DRM_PANTHOR/DRM_PANFROST as modules (=m); a module
+# KMD is not reliably probed before the display stack comes up, which leaves
+# the GPU driverless (llvmpipe software rendering). Build them in (=y) so the
+# GPU KMD is present from boot and takes over the moment Mali is disabled.
+CONFIG_DRM_PANTHOR=y
+CONFIG_DRM_PANFROST=y
 EOF
 }
