@@ -34,8 +34,10 @@ jobs:
 
       - name: Build the single board DTB
         run: |
+          # dtb-$(CONFIG_ARCH_ROCKCHIP) entries only resolve when a .config
+          # exists - generate the arm64 default config first.
+          make ARCH=arm64 defconfig
           make ARCH=arm64 rockchip/rk3566-box-demo-v10-hd50.dtb \
-            || make ARCH=arm64 rockchip/rk3566-box-demo-v10-hd50.dtb CROSS_COMPILE=none- \
             || { echo "single target failed, falling back to full dtbs"; make ARCH=arm64 dtbs; }
           ls -lh arch/arm64/boot/dts/rockchip/rk3566-box-demo-v10-hd50.dtb
 
