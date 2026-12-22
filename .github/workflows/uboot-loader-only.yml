@@ -82,7 +82,8 @@ jobs:
           UB_DIR=$(dirname "$(find debx -name 'u-boot-metadata*.sh' | head -n1)")
           cp -v "$DEB" loader-out/
           cp -v "$UB_DIR"/idbloader.img loader-out/ 2>/dev/null || true
-          cp -v "$UB_DIR"/uboot.itb loader-out/ 2>/dev/null || true
+          # FIT is named u-boot.itb in the deb (Armbian rk35xx family); copy to uboot.itb
+          cp -v "$UB_DIR"/u-boot.itb loader-out/uboot.itb 2>/dev/null || true
           cp -v "$UB_DIR"/u-boot-config-target-* loader-out/ 2>/dev/null || true
           cp -v "$UB_DIR"/u-boot-defconfig-target-* loader-out/ 2>/dev/null || true
           cp -v "$UB_DIR"/u-boot-metadata*.sh loader-out/ 2>/dev/null || true
