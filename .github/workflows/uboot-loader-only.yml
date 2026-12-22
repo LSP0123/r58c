@@ -1,0 +1,113 @@
+name: Build U-Boot loader only - RK3566 BOX DEMO V10 (hd50)
+# 只编译 idbloader.img + uboot.itb（~5-10 分钟），用于快速迭代启动问题。
+# 完整镜像构建见 armbian-image-rk3566-box.yml（40-60 分钟）。
+#
+# 产物：
+#   - linux-u-boot-vendor-rk3566-box-demo-v10-hd50_*.deb（Armbian 包，含写盘脚本）
+#   - idbloader.img / uboot.itb（单文件）
+#   - u-boot-config-target-1（编译时的完整 .config，排查用）
+#   - loader-16m.img（已按 RK 布局拼好：idbloader@LBA64 + uboot.itb@8MB，
+#     可直接用 RKDevTool / rkdeveloptool 写入 eMMC 或 TF 前 16MB 做启动实验）
+#
+# 布局说明：16MB 镜像 GPT 区为零（无分区表），SPL 走「分区名 uboot 查找失败
+# → 8MB 固定扇区兜底」路径加载 FIT；插上刷好完整镜像的 TF 时，U-Boot 起来后会
+# 从 TF 加载内核，形成「eMMC loader + TF 系统」的验证组合。
+
+on:
+  workflow_dispatch:
+    inputs:
+      uboot_branch:
+        description: 'U-Boot branch in LSP0123/u-boot fork (empty = csc default, i.e. branch head of next-dev-v2024.10-rk3566-box-HD50)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-loader:
+    name: U-Boot loader for RK3566 BOX DEMO V10
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout r58c (board file)
+        uses: actions/checkout@v4
+
+      - name: Checkout armbian/build (pinned, same as full-image workflow)
+        uses: actions/checkout@v4
+        with:
+          repository: armbian/build
+          ref: af7d0c59f3ced70a64874630a25a297eef48f8f3
+          path: build
+
+      - name: Install the board file (+ optional U-Boot branch override)
+        run: |
+          cp armbian-build/config/boards/rk3566-box-demo-v10-hd50.csc build/config/boards/
+          if [ -n "${{ inputs.uboot_branch }}" ]; then
+            printf '\n# testing only: use the specified u-boot branch\n' >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+            printf 'function post_family_config__rk3566_box_uboot_source_override() {\n' >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+            printf '\tdeclare -g BOOTSOURCE="https://github.com/LSP0123/u-boot.git"\n' >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+            printf '\tdeclare -g BOOTBRANCH="branch:%s"\n' "${{ inputs.uboot_branch }}" >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+            printf '\tdeclare -g BOOTCONFIG="rk3566-box-demo-v10-hd50-rk3566_defconfig"\n' >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+            printf '}\n' >> build/config/boards/rk3566-box-demo-v10-hd50.csc
+          fi
+          echo "--- effective board config ---"
+          cat build/config/boards/rk3566-box-demo-v10-hd50.csc
+
+      - name: Build U-Boot package only (no kernel / rootfs / image)
+        working-directory: build
+        run: |
+          ./compile.sh uboot \
+            BOARD=rk3566-box-demo-v10-hd50 \
+            BRANCH=vendor \
+            RELEASE=trixie \
+            KERNEL_CONFIGURE=no \
+            BUILD_STABLE=no \
+            EXPERT=yes \
+            KERNEL_GIT_CACHE_TTL=300
+
+      - name: Collect loader files from the deb
+        run: |
+          mkdir -p loader-out
+          set -x
+          find build/output/debs -maxdepth 1 -type f -name '*rk3566-box-demo-v10-hd50*.deb' -print
+          DEB=$(find build/output/debs -maxdepth 1 -type f -name 'linux-u-boot-*rk3566-box-demo-v10-hd50*.deb' | head -n1)
+          if [ -z "$DEB" ]; then
+            echo "::error::no linux-u-boot deb found under build/output/debs"; ls -R build/output | head -50; exit 1
+          fi
+          dpkg-deb -x "$DEB" debx
+          echo "--- deb contents ---"
+          find debx -type f | sort
+          UB_DIR=$(dirname "$(find debx -name 'u-boot-metadata*.sh' | head -n1)")
+          cp -v "$DEB" loader-out/
+          cp -v "$UB_DIR"/idbloader.img loader-out/ 2>/dev/null || true
+          cp -v "$UB_DIR"/uboot.itb loader-out/ 2>/dev/null || true
+          cp -v "$UB_DIR"/u-boot-config-target-* loader-out/ 2>/dev/null || true
+          cp -v "$UB_DIR"/u-boot-defconfig-target-* loader-out/ 2>/dev/null || true
+          cp -v "$UB_DIR"/u-boot-metadata*.sh loader-out/ 2>/dev/null || true
+          cp -v "$UB_DIR"/platform_install.sh loader-out/ 2>/dev/null || true
+          ls -lh loader-out/
+          test -f loader-out/idbloader.img || { echo "::error::idbloader.img missing in deb"; exit 1; }
+          test -f loader-out/uboot.itb || { echo "::error::uboot.itb missing in deb"; exit 1; }
+
+      - name: Assemble 16MB loader image (idbloader@LBA64 + uboot.itb@8MB)
+        run: |
+          cd loader-out
+          dd if=/dev/zero of=loader-16m.img bs=1M count=16 status=none
+          dd if=idbloader.img of=loader-16m.img bs=512 seek=64 conv=notrunc status=none
+          dd if=uboot.itb of=loader-16m.img bs=512 seek=16384 conv=notrunc status=none
+          echo "--- sanity ---"
+          python3 - <<'EOF'
+          with open("loader-16m.img","rb") as f:
+              f.seek(0x8000);  print("LBA64  :", f.read(4))
+              f.seek(0x800000); print("8MB    :", f.read(4))
+          EOF
+          ls -lh
+
+      - name: Upload loader artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: hd50-uboot-loader-${{ github.run_number }}
+          path: loader-out/*
+          retention-days: 21
