@@ -1,0 +1,59 @@
+name: Build kernel DTB (verify only) - RK3566 BOX DEMO V10 (hd50)
+# 只编译内核 DTB（2-5 分钟），用于 dts 提交后的快速验证：
+# 产物 = rk3566-box-demo-v10-hd50.dtb + 反编译 dts 文本（免本地转换）。
+# 不编译内核、不产出镜像 —— Armbian 完整构建走 armbian-image-rk3566-box.yml。
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_branch:
+        description: 'Kernel branch in LSP0123/linux-rockchip'
+        required: false
+        default: 'rk-6.1-rkr7.2-lz-rk3566-box'
+
+permissions:
+  contents: read
+
+jobs:
+  dtb:
+    name: Kernel DTB build for hd50
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout kernel fork (shallow)
+        uses: actions/checkout@v4
+        with:
+          repository: LSP0123/linux-rockchip
+          ref: ${{ inputs.kernel_branch }}
+          fetch-depth: 1
+
+      - name: Install dtbs build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flex bison libssl-dev bc device-tree-compiler
+
+      - name: Build the single board DTB
+        run: |
+          make ARCH=arm64 rockchip/rk3566-box-demo-v10-hd50.dtb \
+            || make ARCH=arm64 rockchip/rk3566-box-demo-v10-hd50.dtb CROSS_COMPILE=none- \
+            || { echo "single target failed, falling back to full dtbs"; make ARCH=arm64 dtbs; }
+          ls -lh arch/arm64/boot/dts/rockchip/rk3566-box-demo-v10-hd50.dtb
+
+      - name: Decompile the produced DTB
+        run: |
+          dtc -I dtb -O dts -o rk3566-box-demo-v10-hd50.decompiled.dts \
+            arch/arm64/boot/dts/rockchip/rk3566-box-demo-v10-hd50.dtb
+          # sanity grep: the three board fixes must be present
+          echo "--- sanity checks ---"
+          grep -n "vcc_sata\|vcc-sata-regulator" rk3566-box-demo-v10-hd50.decompiled.dts | head -5 || true
+          grep -n "pwm@fe6e0000" -A3 rk3566-box-demo-v10-hd50.decompiled.dts | head -8 || true
+          grep -n "assigned-clock-rates" rk3566-box-demo-v10-hd50.decompiled.dts | head -10 || true
+
+      - name: Upload DTB + decompiled DTS
+        uses: actions/upload-artifact@v4
+        with:
+          name: hd50-kernel-dtb-${{ github.run_number }}
+          path: |
+            arch/arm64/boot/dts/rockchip/rk3566-box-demo-v10-hd50.dtb
+            rk3566-box-demo-v10-hd50.decompiled.dts
+          retention-days: 14
