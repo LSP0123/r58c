@@ -27,6 +27,13 @@ function post_family_config__rk3566_box_uboot_source() {
 	declare -g BOOTSOURCE="https://github.com/LSP0123/u-boot.git"
 	declare -g BOOTBRANCH="branch:next-dev-v2024.10-rk3566-box-HD50"
 	declare -g BOOTCONFIG="rk3566-box-demo-v10-hd50-rk3566_defconfig"
+	# E9: pin the DDR training blob to the vendor-proven v1.18. The rk35xx
+	# family defaults to rk3566_ddr_1056MHz_v1.21.bin; the stock firmware
+	# ships DDR V1.18 (f366f69a7d, 23/07/17) - the only TPL proven to leave
+	# a CRU/peripheral state in which the SPL can init this board's eMMC
+	# (v1.21 trains the DRAM fine - TF boots - but the eMMC probe dies
+	# after it and the board lands in maskrom when booting from eMMC).
+	declare -g DDR_BLOB="rk35/rk3566_ddr_1056MHz_v1.18.bin"
 }
 
 # /boot ships the whole rockchip dtb family; keep only this board's dtb so
