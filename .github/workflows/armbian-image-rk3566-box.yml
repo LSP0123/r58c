@@ -134,11 +134,11 @@ jobs:
         with:
           platforms: all
 
-      - name: Checkout armbian/build (main)
+      - name: Checkout armbian/build (pinned af7d0c59)
         uses: actions/checkout@v4
         with:
           repository: armbian/build
-          ref: main
+          ref: af7d0c59f3ced70a64874630a25a297eef48f8f3
           path: build
 
       - name: Install the board file (+ kernel source override)
@@ -231,3 +231,4 @@ jobs:
             build/logs/**
           if-no-files-found: ignore
           retention-days: 7
+
