@@ -335,8 +335,8 @@ jobs:
               fail('pwm@fdd70030 missing')
           else:
               if 'remotectl-pwm' not in p3: fail('pwm3 compatible != remotectl-pwm')
-              for k in ('remote_pwm_id = <0x3>', 'handle_cpu_id = <0x1>', 'remote_support_psci = <0x0>'):
-                  if k not in p3: fail('pwm3 missing ' + k)
+              for pat in (r'remote_pwm_id = <0x0*3>', r'handle_cpu_id = <0x0*1>', r'remote_support_psci = <0x0+>'):
+                  if not re.search(pat, p3): fail('pwm3 missing prop matching ' + pat)
               for n in ('ir_key1', 'ir_key2', 'ir_key3', 'ir_key4'):
                   if n not in p3: fail('pwm3 missing ' + n)
               pins = re.search(r'pinctrl-0 = <(0x[0-9a-f]+)>', p3)
