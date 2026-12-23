@@ -253,11 +253,11 @@ jobs:
             ZXN0b3JlIGl0IHRvIGEgcGxhaW4sCiAqIGRpc2FibGVkIFBXTSBhbmQgZHJvcCB0aGUgZGVtbyBr
             ZXkgdGFibGVzICh0aGlzIGJvYXJkJ3MgSVIgaW5wdXQgaXMgdGhlCiAqIFBXTTMgcGluIC0gc2Vl
             ICZwd20zIGFib3ZlKS4gKi8KJnB3bTE1IHsKCWNvbXBhdGlibGUgPSAicm9ja2NoaXAscmszNTY4
-            LXB3bSIsICJyb2NrY2hpcCxyazMzMjgtcHdtIjsKCS9kZWxldGUtcHJvcGVydHkvIHJlbW90ZV9w
-            d21faWQ7CgkvZGVsZXRlLXByb3BlcnR5LyBoYW5kbGVfY3B1X2lkOwoJL2RlbGV0ZS1wcm9wZXJ0
-            eS8gcmVtb3RlX3N1cHBvcnRfcHNjaTsKCS9kZWxldGUtbm9kZS8gaXJfa2V5MTsKCS9kZWxldGUt
-            bm9kZS8gaXJfa2V5MjsKCS9kZWxldGUtbm9kZS8gaXJfa2V5MzsKCXN0YXR1cyA9ICJkaXNhYmxl
-            ZCI7Cn07CgovKiBQV00yL1BXTTc6IGJhcmUgIm9rYXkiIGluIHRoZSB2ZW5kb3IgNS4xMCBEVEIg
+            LXB3bSIsICJyb2NrY2hpcCxyazMzMjgtcHdtIjsKCXN0YXR1cyA9ICJkaXNhYmxlZCI7CgkvZGVs
+            ZXRlLXByb3BlcnR5LyByZW1vdGVfcHdtX2lkOwoJL2RlbGV0ZS1wcm9wZXJ0eS8gaGFuZGxlX2Nw
+            dV9pZDsKCS9kZWxldGUtcHJvcGVydHkvIHJlbW90ZV9zdXBwb3J0X3BzY2k7CgkvZGVsZXRlLW5v
+            ZGUvIGlyX2tleTE7CgkvZGVsZXRlLW5vZGUvIGlyX2tleTI7CgkvZGVsZXRlLW5vZGUvIGlyX2tl
+            eTM7Cn07CgovKiBQV00yL1BXTTc6IGJhcmUgIm9rYXkiIGluIHRoZSB2ZW5kb3IgNS4xMCBEVEIg
             KHRoZWlyIHBpbmN0cmwgZ3JvdXBzIGFyZQogKiBlbmFibGVkIHRoZXJlKTsgdGhlIG9mZmljaWFs
             IGJveC1kZW1vIGJhc2VsaW5lIGRpc2FibGVzIHRoZW0uCiAqIFZlbmRvci1wYXJpdHkgcmVzdG9y
             ZSwgc2FtZSB0cmVhdG1lbnQgYXMgUFdNNCBhYm92ZS4gKi8KJnB3bTIgewoJc3RhdHVzID0gIm9r
@@ -275,8 +275,8 @@ jobs:
           echo "$CANDIDATE_B64" | base64 -d > arch/arm64/boot/dts/rockchip/rk3566-box-demo-v10-hd50.dts
           GOT=$(sha256sum arch/arm64/boot/dts/rockchip/rk3566-box-demo-v10-hd50.dts | cut -d' ' -f1)
           echo "overlaid sha256 = $GOT"
-          echo "expected  sha256 = 305d691d29a9741b403ea8eb0d10b35beb35ff817f3fcf5219f9520c0874bc1d"
-          [ "$GOT" = "305d691d29a9741b403ea8eb0d10b35beb35ff817f3fcf5219f9520c0874bc1d" ] || { echo "SHA MISMATCH - overlaid dts != local v2"; exit 1; }
+          echo "expected  sha256 = 366f4de29ce69a4c81142aef723f5aa0606a1faa3f1ac3cb07ae6a60b48f16a7"
+          [ "$GOT" = "366f4de29ce69a4c81142aef723f5aa0606a1faa3f1ac3cb07ae6a60b48f16a7" ] || { echo "SHA MISMATCH - overlaid dts != local v2"; exit 1; }
 
       - name: Build the single board DTB
         run: |
