@@ -1,4 +1,4 @@
-name: Build Armbian image (manual)
+name: Build r58c Armbian image (manual)
 
 # 手动触发，调用 armbian/build 框架为 lz-rk58ch 构建完整 Armbian 镜像，
 # 并在构建结束后自动把镜像发布到本仓库的 GitHub Releases（不落本地）。
