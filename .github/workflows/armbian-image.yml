@@ -177,6 +177,69 @@ jobs:
           cat build/config/boards/lz-rk58ch.csc
 
           
+      # ── jammy 桌面仓库缺包修复（jammy 分支专属）──────────────────────────
+      # run #53 / job 162280381508 的失败根因：apt.armbian.com 的 jammy 桌面
+      # 组件没有 fonts-jetbrains-mono-nerd——armbian/external 只发布了 noble/
+      # trixie/resolute 的构建，而 configng 的 common.yaml 把它列在桌面 minimal
+      # 层且未在 jammy 块中剔除。rootfs-create.sh 在 chroot 内调 armbian-config
+      # 装桌面，apt 只要解析不到这一个包就会
+      # "gnome package install failed; the desktop setup stops"，
+      # jammy 的 gnome/kde/xfce 桌面变体全部会在同一处死掉（实测 jammy 桌面
+      # 仓库三个组件 0 命中，noble/trixie/resolute 均有此包）。
+      #
+      # 修复方式：给 checkout 出来的 armbian/build 打一个仅限构建期的补丁——
+      # 在 chroot 里装好 armbian-config 之后、装桌面之前，把该包从
+      # chroot 内 /usr/share/armbian-config/desktops/yaml/common.yaml 的
+      # 清单里删掉（只损失 fastfetch/终端提示符的 Nerd 图标字形，桌面本体
+      # 不受影响）。带 RELEASE==jammy 门卫，从本 workflow 跑 noble/resolute
+      # 时是零改动。补丁幂等（重复打无副作用）、带锚点计数校验：锚点消失
+      # 或出现多次会显式失败而不是静默降级；构建时把 rootfs-create.sh 的
+      # git diff 打进日志便于复核；上游补齐 jammy 构建后删掉本步骤即可。
+      - name: Patch armbian/build for the jammy desktop package gap
+        run: |
+          python3 - <<'PY'
+          import sys
+
+          path = "build/lib/functions/rootfs/rootfs-create.sh"
+          src = open(path, encoding="utf-8").read()
+
+          if "jammy-desktop-gap-fix" in src:
+              print(f"{path}: already patched, nothing to do")
+              sys.exit(0)
+
+          anchor = "\t\tchroot_sdcard_apt_get_install armbian-config\n"
+          hits = src.count(anchor)
+          if hits != 1:
+              sys.exit(
+                  f"FATAL: anchor appears {hits} time(s), expected 1. "
+                  "armbian/build layout changed at rootfs-create.sh — "
+                  "update this patch before rerunning."
+              )
+
+          fix = (
+              "\t\t# --- jammy-desktop-gap-fix --------------------------------\n"
+              "\t\t# apt.armbian.com's jammy repo has no fonts-jetbrains-mono-nerd\n"
+              "\t\t# (armbian/external builds only noble/trixie/resolute) while\n"
+              "\t\t# configng's common.yaml lists it in the desktop minimal tier\n"
+              "\t\t# without a jammy strip; one unresolvable package aborts the\n"
+              "\t\t# whole desktop install. Drop the line right after\n"
+              "\t\t# armbian-config is installed and before module_desktops reads\n"
+              "\t\t# the yaml. Costs only fastfetch/terminal nerd glyphs. Remove\n"
+              "\t\t# this block once upstream publishes a jammy build.\n"
+              "\t\tif [[ \"${RELEASE}\" == \"jammy\" ]]; then\n"
+              "\t\t\tlocal jammy_desktop_yaml=\"${SDCARD}/usr/share/armbian-config/desktops/yaml/common.yaml\"\n"
+              "\t\t\t[[ -f \"${jammy_desktop_yaml}\" ]] || exit_with_error \"jammy-desktop-gap-fix: ${jammy_desktop_yaml} not found\"\n"
+              "\t\t\trun_host_command_logged sed -i \"/fonts-jetbrains-mono-nerd/d\" \"${jammy_desktop_yaml}\"\n"
+              "\t\tfi\n"
+          )
+
+          with open(path, "w", encoding="utf-8") as fh:
+              fh.write(src.replace(anchor, anchor + fix, 1))
+          print(f"{path}: patched")
+          PY
+          git -C build --no-pager diff --stat
+          git -C build --no-pager diff -- lib/functions/rootfs/rootfs-create.sh
+
       - name: Build the image
         working-directory: build
         run: |
