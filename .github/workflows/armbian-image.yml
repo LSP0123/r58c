@@ -160,7 +160,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: armbian/build
-          ref: main
+          ref: 6e6e3d098cb62377e7be4327857e898eb35e4690
           path: build
 
       - name: Install the board file (+ kernel/u-boot source override for testing)
