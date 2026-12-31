@@ -1,18 +1,28 @@
-name: Kernel DTB check
+name: Kernel DTB check (rk58ch)
 
-# 验证 linux-rockchip/ 下的 DTS 补丁能否干净地应用到 Armbian vendor 内核分支
-# rk-6.1-rkr7.2，并交叉编译出 rk3588-lz-rk58ch.dtb。
-# 用法：把本目录(armbian/)内容放到任意 GitHub 仓库根目录并推送即可。
+# 从 LSP0123/linux-rockchip fork 分支（默认 rk-6.1-rkr7.2-lz-rk58ch）
+# 直接编译 rk3588-lz-rk58ch.dtb —— 编译对象永远是分支 tip 的 DTS 本体，
+# 取代旧的 "checkout armbian 基线 + git am r58c 里的补丁" 流程
+# （补丁早已落后于 fork 分支，编出来的内核 DTB 不代表实际镜像内容）。
+#
+# 用法：fork 推送 DTS 提交后手动 workflow_dispatch 一次（GitHub 无法跨仓库
+# 在 linux-rockchip push 时自动触发本仓库 workflow），全程 2-5 分钟。
+# 产物 = rk3588-lz-rk58ch.dtb + 反编译 dts 文本（可直接刷机做热替换验证）。
+#
+# 回归红线（fdtget 硬校验，防再现 9dc28d67 触摸复盘事故）：
+#   /i2c@fead0000/ilitek@41 的 reset-gpios 必须是 <&gpio3 RK_PA2 ACTIVE_HIGH>、
+#   interrupts 必须是 <RK_PA3 LEVEL_HIGH>（与原厂 Android DTB 一致）。
 
 on:
-  push:
-    paths:
-      - 'linux-rockchip/**'
-      - '.github/workflows/dtb-check.yml'
-  pull_request:
-    paths:
-      - 'linux-rockchip/**'
   workflow_dispatch:
+    inputs:
+      kernel_branch:
+        description: 'Kernel branch in LSP0123/linux-rockchip (carries the rk58ch DTS)'
+        required: false
+        default: 'rk-6.1-rkr7.2-lz-rk58ch'
+
+permissions:
+  contents: read
 
 concurrency:
   group: dtb-check-${{ github.ref }}
@@ -20,59 +30,74 @@ concurrency:
 
 jobs:
   build-dtb:
-    name: Apply patch and build rk3588-lz-rk58ch.dtb
+    name: Build rk3588-lz-rk58ch.dtb from the fork branch tip
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
-      - name: Checkout submission repo
-        uses: actions/checkout@v4
-
-      - name: Checkout Armbian vendor kernel (rk-6.1-rkr7.2)
+      - name: Checkout kernel fork branch (shallow)
         uses: actions/checkout@v4
         with:
-          repository: armbian/linux-rockchip
-          ref: rk-6.1-rkr7.2
-          path: kernel
+          repository: LSP0123/linux-rockchip
+          ref: ${{ inputs.kernel_branch || 'rk-6.1-rkr7.2-lz-rk58ch' }}
           fetch-depth: 1
 
-      - name: Apply the DTS patch (git am, same as upstream would)
-        working-directory: kernel
+      - name: Verify the DTS and Makefile entry
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git am --3way "${GITHUB_WORKSPACE}/linux-rockchip/0001-arm64-dts-rockchip-add-LX-R58CH-V10-support.patch"
-          git show --stat HEAD
+          test -f arch/arm64/boot/dts/rockchip/rk3588-lz-rk58ch.dts
+          grep -q 'rk3588-lz-rk58ch.dtb' arch/arm64/boot/dts/rockchip/Makefile
+          echo "DTS + Makefile entry: OK"
+          echo "building from: $(git log -1 --oneline)"
 
-      - name: Install build dependencies
+      - name: Install dtb build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc-aarch64-linux-gnu bison flex libssl-dev bc
+            flex bison libssl-dev bc device-tree-compiler
 
-      - name: Configure and build the DTB
-        working-directory: kernel
+      - name: Build the board DTB
         run: |
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- rockchip_linux_defconfig
-          # The kernel's %.dtb rule re-prepends $(dtstree)/, so pass the target
-          # relative to arch/arm64/boot/dts/ — NOT the full tree path.
-          make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j"$(nproc)" \
-            rockchip/rk3588-lz-rk58ch.dtb
+          # dtb-$(CONFIG_ARCH_ROCKCHIP) entries only resolve with a .config;
+          # generate the arm64 default config first (same as the hd50 flow).
+          make ARCH=arm64 defconfig
+          make ARCH=arm64 rockchip/rk3588-lz-rk58ch.dtb \
+            || { echo "single target failed, falling back to full dtbs"; make ARCH=arm64 dtbs; }
+          ls -lh arch/arm64/boot/dts/rockchip/rk3588-lz-rk58ch.dtb
 
       - name: Decompile and sanity-check the DTB
-        working-directory: kernel
         run: |
-          scripts/dtc/dtc -q -I dtb -O dts -o /tmp/check.dts \
-            arch/arm64/boot/dts/rockchip/rk3588-lz-rk58ch.dtb
-          grep -q 'LX-R58CH V10' /tmp/check.dts
-          grep -q 'rockchip,rk806' /tmp/check.dts
-          grep -q 'everest,es8388' /tmp/check.dts
-          grep -q 'ap6256' /tmp/check.dts
-          echo "okay count: $(grep -c 'status = "okay"' /tmp/check.dts)"
-          echo "disabled count: $(grep -c 'status = "disabled"' /tmp/check.dts)"
+          DTB=arch/arm64/boot/dts/rockchip/rk3588-lz-rk58ch.dtb
+          dtc -q -I dtb -O dts -o rk3588-lz-rk58ch.decompiled.dts "$DTB"
 
-      - name: Upload DTB artifact
+          echo "--- board guards (unchanged from the old checker) ---"
+          grep -q 'LX-R58CH V10' rk3588-lz-rk58ch.decompiled.dts
+          grep -q 'rockchip,rk806' rk3588-lz-rk58ch.decompiled.dts
+          grep -q 'everest,es8388' rk3588-lz-rk58ch.decompiled.dts
+          grep -q 'ap6256' rk3588-lz-rk58ch.decompiled.dts
+          echo "okay count: $(grep -c 'status = "okay"' rk3588-lz-rk58ch.decompiled.dts)"
+          echo "disabled count: $(grep -c 'status = "disabled"' rk3588-lz-rk58ch.decompiled.dts)"
+
+          echo "--- touch node: regression red line ---"
+          NODE=/i2c@fead0000/ilitek@41
+          fdtget "$DTB" "$NODE" compatible | grep -qx 'ilitek,ili251x'
+
+          IRQ=$(fdtget "$DTB" "$NODE" interrupts)
+          echo "interrupts = $IRQ (expect '3 4' = RK_PA3 + IRQ_TYPE_LEVEL_HIGH)"
+          [ "$IRQ" = '3 4' ]
+
+          RST=$(fdtget "$DTB" "$NODE" reset-gpios)
+          echo "reset-gpios = $RST (expect '<phandle> 2 0' = RK_PA2 + GPIO_ACTIVE_HIGH)"
+          RST_PIN=$(echo "$RST" | awk '{print $2}')
+          RST_FLAG=$(echo "$RST" | awk '{print $3}')
+          [ "$RST_PIN" = '2' ] && [ "$RST_FLAG" = '0' ]
+
+          echo "touch node: OK (reset ACTIVE_HIGH, IRQ LEVEL_HIGH)"
+
+      - name: Upload DTB + decompiled DTS
         uses: actions/upload-artifact@v4
         with:
-          name: rk3588-lz-rk58ch.dtb
-          path: kernel/arch/arm64/boot/dts/rockchip/rk3588-lz-rk58ch.dtb
+          name: rk58ch-kernel-dtb-${{ github.run_number }}
+          path: |
+            arch/arm64/boot/dts/rockchip/rk3588-lz-rk58ch.dtb
+            rk3588-lz-rk58ch.decompiled.dts
+          retention-days: 14
           if-no-files-found: error
