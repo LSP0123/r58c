@@ -19,9 +19,14 @@ name: Build ME-A02 (RTD1296) Armbian image (manual)
 # variants 支持逗号分隔多选（如 minimal,desktop-gnome），matrix 自动
 # 展开 release × variant 笛卡尔积并行编译。
 #
-# 钉死的 armbian/build commit 6e6e3d098cb6 已核验包含
-# realtek-rtd129x 家族（config/sources/families/realtek-rtd129x.conf
-# 与 config/boards/bananapiw2.csc 均存在）。升级前先重验。
+# 钉死的 armbian/build commit 77c6b5db09a0（当前 main HEAD）。
+# 之前的 pin 6e6e3d09 太旧：那里只有 realtek-rtd129x-6.18/-7.3 补丁目录
+# （无 7.4），edge 分支映射也对不上，cp 注入直接失败。已核验 77c6b5db：
+#   - config/sources/families/realtek-rtd129x.conf：current=7.3、edge=7.4、
+#     U-Boot v2026.10、eMMC 启动区逻辑不变
+#   - patch/kernel/archive/realtek-rtd129x-7.3（0001-0062+general）与
+#     realtek-rtd129x-7.4 目录均在
+# 升级 pin 前必须重新核验以上两项。
 #
 # 产物：SD 布局镜像（img.xz，U-Boot 在 40KiB 扇区 80）；
 # eMMC 部署所需的 u-boot.bin 在 deb 包里，启动区镜像须用自机
@@ -31,9 +36,9 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: 'Armbian userspace release(s): comma-separated (e.g. trixie,noble)'
+        description: 'Armbian userspace release(s): comma-separated (e.g. resolute,trixie,noble)'
         required: true
-        default: 'trixie'
+        default: 'resolute'
         type: string
       branch:
         description: 'Kernel branch'
@@ -158,19 +163,23 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: armbian/build
-          ref: 6e6e3d098cb62377e7be4327857e898eb35e4690
+          ref: 77c6b5db09a0a75ea2a9d89c9754f43b661b8033
           path: build
 
       - name: Install the board file and the kernel DTS patch
         run: |
           cp armbian-build/config/boards/etsme-mea02.csc build/config/boards/
-          # 板级 DTS 补丁（0063）注入两个分支的补丁目录，排在官方 0001-0062 之后
-          cp armbian-build/patch/kernel/archive/realtek-rtd129x-7.3/0063-*.patch \
-             build/patch/kernel/archive/realtek-rtd129x-7.3/
-          cp armbian-build/patch/kernel/archive/realtek-rtd129x-7.4/0063-*.patch \
-             build/patch/kernel/archive/realtek-rtd129x-7.4/
-          ls -l build/patch/kernel/archive/realtek-rtd129x-7.3/ | tail -3
-          ls -l build/patch/kernel/archive/realtek-rtd129x-7.4/ | tail -3
+          # 板级 DTS 补丁（0063）注入家族现存的全部 rtd129x 补丁目录
+          # （current/edge 的 KERNELPATCHDIR 由家族配置决定；遍历注入，
+          # 防止上游补丁目录改名/版本漂移导致 cp 失败）
+          found=0
+          for d in build/patch/kernel/archive/realtek-rtd129x-*/; do
+            cp armbian-build/patch/kernel/archive/realtek-rtd129x-7.3/0063-*.patch "$d"
+            found=1
+            echo "--- $d"; ls -l "$d" | tail -3
+          done
+          [ "$found" = 1 ] || { echo "::error::未找到 realtek-rtd129x 补丁目录（armbian/build pin 过旧？）"; exit 1; }
+          ls -l build/config/boards/etsme-mea02.csc
 
       - name: Build the image
         working-directory: build

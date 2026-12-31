@@ -34,9 +34,11 @@
 3. **mkbootarea-mea02.py 回环测试**：用官方 mkbootarea.py 算法生成参考启动区
    → `info`/`extract` 解析 → `build` 重组 → **字节级一致**；篡改 1 字节后
    extract 以非零退出。测试脚本在 `.temp/rtd1296/bootarea-test/roundtrip.py`。
-4. **armbian/build 钉死 commit**：workflow 里的 `6e6e3d098cb6…` 已核验包含
-   `config/sources/families/realtek-rtd129x.conf` 与 `config/boards/bananapiw2.csc`
-   （raw 均可访问）。
+4. **armbian/build 钉死 commit**：workflow 里的 `77c6b5db09a0…`（2026-12-31
+   当时的 main HEAD）已核验包含 `realtek-rtd129x` 家族（current=7.3 / edge=7.4、
+   U-Boot v2026.10）及 `realtek-rtd129x-7.3/7.4` 两个补丁目录。
+   注意：最初的 pin `6e6e3d09` 过旧（只有 6.18/7.3 目录、无 7.4，首次构建
+   即失败），已换；补丁注入改为遍历 `realtek-rtd129x-*` 目录，防再漂移。
 
 > 未做（需要真实环境）：补丁在完整内核树上的 `git am` 实跑、Armbian 全量
 > 构建、上板。这些由 GHA 构建 + 上板验收覆盖。
