@@ -1,0 +1,203 @@
+name: Build ME-A02 (RTD1296) Armbian image (manual)
+
+# 手动触发，调用 armbian/build 框架为 etsme-mea02（ETSME ME-A02 /
+# RTD1296PB）构建完整 Armbian 镜像，构建结束后把镜像发布到本仓库的
+# GitHub Releases。
+#
+# 与 r58c（RK3588）版 workflow 的差异：
+#   - 不需要 kernel fork：rtd129x 家族走 kernel.org mainline
+#     7.3(current)/7.4(edge)，板级 DTS 以补丁形式注入 build 仓库的
+#     patch/kernel/archive/realtek-rtd129x-7.x/ 目录（排在官方
+#     0001-0062 之后）
+#   - 不需要 u-boot fork：家族自带 mainline v2026.10 +
+#     bananapi-w2_defconfig（同 SoC）
+#   - RTD129X_AUDIO_FW=no：本板无显示/音频，跳过 bluecore 固件
+#   - 仅 CLI 镜像（DESKTOP_SUPPORT=no，headless NAS）
+#
+# 钉死的 armbian/build commit 6e6e3d098cb6 已核验包含
+# realtek-rtd129x 家族（config/sources/families/realtek-rtd129x.conf
+# 与 config/boards/bananapiw2.csc 均存在）。升级前先重验。
+#
+# 产物：SD 布局镜像（img.xz，U-Boot 在 40KiB 扇区 80）可直接写 SD 卡
+# 试启（不动 eMMC）；eMMC 部署所需的 u-boot.bin 在 deb 包里，启动区
+# 镜像须用自机 hwsetting 组装（tools/mkbootarea-mea02.py），不在 CI 做。
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Armbian userspace release(s): comma-separated (e.g. trixie,noble)'
+        required: true
+        default: 'trixie'
+        type: string
+      branch:
+        description: 'Kernel branch'
+        required: false
+        default: 'current'
+        type: choice
+        options:
+          - current
+          - edge
+
+permissions:
+  contents: write   # 发布 release 需要
+
+concurrency:
+  group: image-mea02-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  timestamp:
+    name: Determine release timestamp
+    runs-on: ubuntu-latest
+    outputs:
+      reltitle: ${{ steps.ts.outputs.reltitle }}
+      reldate: ${{ steps.ts.outputs.reldate }}
+    steps:
+      - name: Timestamp
+        id: ts
+        run: |
+          echo "reltitle=$(date -u +'%Y%m%d-%H%M')" >> $GITHUB_OUTPUT
+          echo "reldate=$(date -u +'%Y-%m-%d %H:%M UTC')" >> $GITHUB_OUTPUT
+
+  matrix_prep:
+    name: Prepare release matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.mk.outputs.matrix }}
+    steps:
+      - name: Build matrix JSON
+        id: mk
+        run: |
+          RELEASES_RAW=$(echo '${{ inputs.release }}' | tr -d '[:space:]')
+          RELEASE_LIST=$(echo "$RELEASES_RAW" | jq -R -s 'split(",") | map(select(length > 0))')
+          echo "releases: $(echo "$RELEASE_LIST" | jq -r '. | join(", ")')"
+          MATRIX=$(jq -n --argjson releases "$RELEASE_LIST" \
+            '[$releases[] | {"release": .}]')
+          echo "$MATRIX" | jq -e 'length > 0' >/dev/null || {
+            echo "::error::matrix 为空，请检查 release 输入"; exit 1;
+          }
+          echo "matrix=$(echo "$MATRIX" | jq -c .)" >> $GITHUB_OUTPUT
+
+  build-image:
+    name: Image ${{ matrix.release }}
+    needs: [ timestamp, matrix_prep ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.matrix_prep.outputs.matrix) }}
+    steps:
+      - name: Checkout submission repo
+        uses: actions/checkout@v4
+
+      - name: Maximize disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet \
+                       /usr/local/graalvm /opt/hostedtoolcache/CodeQL \
+                       /usr/share/swift /usr/local/.ghcup 2>/dev/null || true
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          df -h /
+
+      # 跨架构构建（arm64 目标 / amd64 runner）：必须在宿主机注册 QEMU binfmt
+      - name: Set up QEMU for cross-arch build
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: all
+
+      - name: Checkout armbian/build (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: armbian/build
+          ref: 6e6e3d098cb62377e7be4327857e898eb35e4690
+          path: build
+
+      - name: Install the board file and the kernel DTS patch
+        run: |
+          cp armbian-build/config/boards/etsme-mea02.csc build/config/boards/
+          # 板级 DTS 补丁（0063）注入两个分支的补丁目录，排在官方 0001-0062 之后
+          cp armbian-build/patch/kernel/archive/realtek-rtd129x-7.3/0063-*.patch \
+             build/patch/kernel/archive/realtek-rtd129x-7.3/
+          cp armbian-build/patch/kernel/archive/realtek-rtd129x-7.4/0063-*.patch \
+             build/patch/kernel/archive/realtek-rtd129x-7.4/
+          ls -l build/patch/kernel/archive/realtek-rtd129x-7.3/ | tail -3
+          ls -l build/patch/kernel/archive/realtek-rtd129x-7.4/ | tail -3
+
+      - name: Build the image
+        working-directory: build
+        run: |
+          # 无显示/音频的 NAS：跳过 bluecore 音频固件与 ACPU
+          export RTD129X_AUDIO_FW=no
+          ./compile.sh build \
+            BOARD=etsme-mea02 \
+            BRANCH=${{ inputs.branch }} \
+            RELEASE=${{ matrix.release }} \
+            KERNEL_CONFIGURE=no \
+            BUILD_MINIMAL=yes \
+            BUILD_DESKTOP=no \
+            BUILD_STABLE=no \
+            EXPERT=yes \
+            KERNEL_GIT_CACHE_TTL=300 \
+            COMPRESS_OUTPUTIMAGE=sha,xz
+
+      - name: Collect image outputs
+        id: outputs
+        run: |
+          mkdir -p release-assets
+          ls -lh build/output/images/ || true
+          # 镜像（xz 压缩）+ sha256 + 板卡 dtb
+          find build/output/images/ -maxdepth 1 -type f \
+            \( -name '*.img.xz' -o -name '*.img.xz.sha' -o -name '*.img' -o -name '*.img.sha' -o -name '*.dtb' \) \
+            -exec cp {} release-assets/ \;
+          # 内核/U-Boot deb 包：u-boot deb 里的 u-boot.bin 是 eMMC 启动区
+          # 组装的原料（配自机 hwsetting 用 tools/mkbootarea-mea02.py）
+          find build/output/debs/ -maxdepth 3 -type f \
+            \( -name 'linux-u-boot-*' -o -name 'linux-image-*' -o -name 'linux-dtb-*' \) \
+            -exec cp {} release-assets/ \; 2>/dev/null || true
+          echo "files:"; ls -lh release-assets/
+          if [ -z "$(ls release-assets/ 2>/dev/null)" ]; then
+            echo "::warning::未发现镜像产物，跳过发布（仍保留日志 artifact）"
+          fi
+
+      - name: Upload as workflow artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: armbian-etsme-mea02-image-${{ matrix.release }}-${{ inputs.branch }}
+          path: release-assets/*
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Publish images to GitHub Release
+        uses: ncipollo/release-action@v1
+        with:
+          tag: ${{ needs.timestamp.outputs.reltitle }}
+          name: ${{ needs.timestamp.outputs.reltitle }}
+          body: |
+            Armbian image for **ETSME ME-A02** (`etsme-mea02`, Realtek RTD1296PB)
+
+            - Build started: ${{ needs.timestamp.outputs.reldate }}
+            - Kernel: mainline `${{ inputs.branch == 'edge' && '7.4' || '7.3' }}` + realtek-rtd129x patches (0001-0062) + 0063 board DTS
+            - Userspace: ${{ matrix.release }}
+            - U-Boot: mainline v2026.10 (bananapi-w2_defconfig)
+
+            烧写（SD 卡试启，不动 eMMC）：`xz -d` 解压后 dd / balenaEtcher 写入 SD 卡。
+            eMMC 部署：不要直接刷 stock 启动区镜像，须用自机 hwsetting 组装
+            （tools/mkbootarea-mea02.py），见 readme-mea02.md。
+          prerelease: false
+          allowUpdates: true
+          removeArtifacts: false
+          updateOnlyUnreleased: false
+          artifacts: release-assets/*
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: armbian-etsme-mea02-logs-${{ matrix.release }}-${{ inputs.branch }}
+          path: |
+            build/output/logs/**
+            build/logs/**
+          if-no-files-found: ignore
+          retention-days: 7

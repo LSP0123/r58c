@@ -1,0 +1,512 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: LSP0123 <LSP0123@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 12:00:00 +0800
+Subject: [PATCH] arm64: dts: realtek: add the ETSME ME-A02 board
+
+A headless personal-cloud NAS on the RTD1296PB: one RTL8168
+GMAC port, 8 GiB eMMC, two M.2 B-key SATA slots, USB host
+ports and an SD card slot. Structure follows
+rtd1296-bananapi-w2.dts (same SoC); board facts (the three-segment
+4 GiB memory map, the GMAC's ext-phy-id/rgmii properties, the SATA
+port power GPIOs -- misc 56 / iso 15) come from the factory DTB.
+
+PCIe (RTL8822CE WiFi), LEDs, keys, fan and IR are later steps;
+their coordinates are noted at the end of the board file.
+
+Signed-off-by: LSP0123 <LSP0123@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/realtek/Makefile          |    1 +
+ .../boot/dts/realtek/rtd1296-etsme-mea02.dts  |  470 ++++
+ 2 files changed, 471 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/realtek/Makefile b/arch/arm64/boot/dts/realtek/Makefile
+index 60a37d5a948c..a9cc94e9fc7d 100644
+--- a/arch/arm64/boot/dts/realtek/Makefile
++++ b/arch/arm64/boot/dts/realtek/Makefile
+@@ -7,6 +7,7 @@
+ dtb-$(CONFIG_ARCH_REALTEK) += rtd1295-zidoo-x9s.dtb
+ dtb-$(CONFIG_ARCH_REALTEK) += rtd1296-bananapi-w2.dtb
+ dtb-$(CONFIG_ARCH_REALTEK) += rtd1296-ds418.dtb
++dtb-$(CONFIG_ARCH_REALTEK) += rtd1296-etsme-mea02.dtb
+ dtb-$(CONFIG_ARCH_REALTEK) += rtd1395-bpi-m4.dtb
+ dtb-$(CONFIG_ARCH_REALTEK) += rtd1395-lionskin.dtb
+ dtb-$(CONFIG_ARCH_REALTEK) += rtd1501s-phantom-8gb.dtb
+diff --git a/arch/arm64/boot/dts/realtek/rtd1296-etsme-mea02.dts b/arch/arm64/boot/dts/realtek/rtd1296-etsme-mea02.dts
+new file mode 100644
+index 000000000000..30edc2da2f6d
+--- /dev/null
++++ b/arch/arm64/boot/dts/realtek/rtd1296-etsme-mea02.dts
+@@ -0,0 +1,470 @@
++// SPDX-License-Identifier: (GPL-2.0-or-later OR BSD-2-Clause)
++/*
++ * ETSME ME-A02 / GAIAL-ARM1 (Realtek RTD1296PB), 4 GiB DDR4
++ *
++ * A headless personal-cloud NAS: one RTL8168 GMAC port, 8 GiB eMMC,
++ * two M.2 B-key SATA slots, USB host ports and an SD card slot.
++ * No display output and no audio firmware (RTD129X_AUDIO_FW=no).
++ *
++ * Board facts are taken from the factory DTB (gailal_arm1.dts, dumped
++ * from eMMC 0x2473000 and documented in langger8888/rtd1296-fnos-port:
++ * memory in three segments, the GMAC's ext-phy-id/rgmii properties,
++ * the SATA port power GPIOs and the eMMC). The structure follows
++ * rtd1296-bananapi-w2.dts -- the same SoC, already proven on this
++ * kernel line.
++ *
++ * Bring-up order: memory, uart0, gmac, eMMC, SATA, USB. PCIe (the
++ * RTL8822CE WiFi), LEDs, keys, the fan and IR come later; their
++ * coordinates from the factory DTB are in the notes at the end.
++ *
++ * Boot chain: the Realtek loader starts mainline U-Boot (v2026.10)
++ * from the eMMC boot area at 0x20000 or from SD sector 80; U-Boot
++ * loads the kernel, the initrd and this DTB from /boot and runs
++ * booti. U-Boot writes bootargs and linux,initrd-start/end into
++ * /chosen itself, so neither is set here.
++ */
++
++/dts-v1/;
++
++#include <dt-bindings/thermal/thermal.h>
++#include <dt-bindings/gpio/gpio.h>
++#include "rtd1296.dtsi"
++
++/ {
++	compatible = "etsme,mea02", "realtek,rtd1296";
++	model = "ETSME ME-A02";
++
++	aliases {
++		ethernet0 = &gmac;
++		/* fixed names: the SD card is mmcblk0, the eMMC mmcblk1 */
++		mmc0 = &sdmmc;
++		mmc1 = &emmc;
++		serial0 = &uart0;
++	};
++
++	chosen {
++		stdout-path = "serial0:115200n8";
++	};
++
++	/*
++	 * 4 GiB in three segments, as the factory DTB's memory@0 has it:
++	 * 0x00000000+0x98000000 (cut at the rbus MMIO base, and the first
++	 * 0x1f000 is the boot ROM -- rpc@1f000 in rtd129x.dtsi), then
++	 * 0x98200000+0x66e00000, then 0xff800000+0x007f0000.
++	 */
++	memory@1f000 {
++		device_type = "memory";
++		reg = <0x1f000 0x97fe1000>,
++		      <0x98200000 0x66e00000>,
++		      <0xff800000 0x007f0000>;
++	};
++
++	reserved-memory {
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		/*
++		 * On the eMMC path FSBL puts the bootcode at
++		 * 0x20000..0xb37e0 (the BPI-W2 notes); with only
++		 * 0x20000..0x2ffff reserved Linux handed the rest out.
++		 */
++		bootcode: bootcode@20000 {
++			reg = <0x00020000 0x000e0000>;
++			no-map;
++		};
++
++		/* the region the BSP u-boot hands over as /memreserve/ */
++		fw_reserved: firmware@1b00000 {
++			reg = <0x01b00000 0x004be000>;
++			no-map;
++		};
++
++		/*
++		 * Bad RAM: some ME-A02 units have a 34 MiB hole at
++		 * 0x88100000 (0x88000000+0x2200000). Run memtest (three
++		 * full passes) on your unit and enable this only if it
++		 * needs it -- the source unit of the fnOS port did:
++		 *
++		 * ramhole: bad-ram@88000000 {
++		 * 	reg = <0x88000000 0x2200000>;
++		 * 	no-map;
++		 * };
++		 */
++	};
++
++	/*
++	 * The sensor next to the CPUs; the wrapper syscon does not claim
++	 * its range. CPU cooling maps arrive with cpufreq (the CPU rail
++	 * PMIC on this board is not identified yet); until then the
++	 * critical trip still shuts the box down safely.
++	 */
++	thermal-zones {
++		cpu-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&cpu_tm>;
++
++			trips {
++				cpu_alert: cpu-alert {
++					temperature = <105000>;
++					hysteresis = <3000>;
++					type = "passive";
++				};
++				cpu-crit {
++					temperature = <130000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++	};
++
++	/*
++	 * M.2 slot power, from the factory DTB's sata-port nodes:
++	 * port0 = rtk_misc_gpio 56, port1 = rtk_iso_gpio 15 (this board
++	 * follows Realtek's reference design; CM360 wires port1 to
++	 * misc_gpio 19 instead -- do not copy that).
++	 */
++	sata0_power: regulator-sata0-power {
++		compatible = "regulator-fixed";
++		regulator-name = "sata0-power";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpio = <&misc_gpio 56 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++
++	sata1_power: regulator-sata1-power {
++		compatible = "regulator-fixed";
++		regulator-name = "sata1-power";
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		gpio = <&iso_gpio 15 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++};
++
++/* The sensor next to the CPUs; the wrapper syscon does not claim its range. */
++&scpu_wrapper {
++	cpu_tm: thermal-sensor@150 {
++		compatible = "realtek,rtd1295-thermal";
++		reg = <0x150 0x20>;
++		#thermal-sensor-cells = <0>;
++	};
++};
++
++&uart0 {
++	status = "okay";
++};
++
++&crt {
++	/*
++	 * CLK_EN1/CLK_EN2 as gates; the sdmmc and emmc nodes below take
++	 * their clocks from here.
++	 */
++	crt_clk: clock-controller@c {
++		compatible = "realtek,rtd1295-crt-clk";
++		reg = <0xc 0x8>;
++		#clock-cells = <1>;
++	};
++};
++
++&iso {
++	/* The ISO clock gates (0x9800708c), same driver. */
++	iso_clk: clock-controller@8c {
++		compatible = "realtek,rtd1295-iso-clk";
++		reg = <0x8c 0x4>;
++		#clock-cells = <1>;
++	};
++
++	/*
++	 * ISO GPIO 0-34: SATA port1 power (pin 15) and the USB VBUS
++	 * lines the BSP's usb-manager drives. gpio-rtd maps the
++	 * interrupt status registers without claiming them, so the
++	 * overlap with the ISO reset and clock controls is fine.
++	 */
++	iso_gpio: gpio@100 {
++		compatible = "realtek,rtd1295-iso-gpio";
++		reg = <0x100 0x100>, <0x0 0x100>;
++		interrupt-parent = <&iso_irq_mux>;
++		interrupts = <19>, <20>;	/* assert, deassert */
++		gpio-controller;
++		#gpio-cells = <2>;
++	};
++};
++
++&misc {
++	/*
++	 * MISC GPIO 0-100: SATA port0 power (pin 56), the LEDs and the
++	 * keys (not wired up yet). Realtek's mainline driver (gpio-rtd).
++	 */
++	misc_gpio: gpio@100 {
++		compatible = "realtek,rtd1295-misc-gpio";
++		reg = <0x100 0x100>, <0x0 0xc0>;
++		interrupt-parent = <&misc_irq_mux>;
++		interrupts = <19>, <20>;	/* assert, deassert */
++		gpio-controller;
++		#gpio-cells = <2>;
++	};
++};
++
++/* CLK_EN_USB, CLK_EN1 bit 4 */
++#define RTD129X_CLK_EN_USB	4
++
++/*
++ * Every reset line the BSP u-boot releases in `usb start`. They are
++ * shared by all the controllers, so each dwc3 lists all of them.
++ */
++#define RTD129X_USB_RESETS \
++	<&reset1 RTD1295_RSTN_USB3_PHY0_POW>, \
++	<&reset1 RTD1295_RSTN_USB3_P0_MDIO>, \
++	<&reset1 RTD1295_RSTN_USB>, \
++	<&reset1 RTD1295_RSTN_USB_PHY0>, \
++	<&reset1 RTD1295_RSTN_USB_PHY1>, \
++	<&reset2 RTD1295_RSTN_USB_PHY3>, \
++	<&reset2 RTD1295_RSTN_USB_PHY2>, \
++	<&reset2 RTD1295_RSTN_USB3_PHY1_POW>, \
++	<&reset2 RTD1295_RSTN_USB3_P1_MDIO>
++
++&rbus {
++	/*
++	 * The SD card slot. Only the card reader core is claimed; the
++	 * clock generator is inside the core, the SD PLL in CRT is
++	 * reached through the crt syscon.
++	 */
++	sdmmc: mmc@10400 {
++		compatible = "realtek,rtd1295-sdmmc";
++		reg = <0x10400 0x200>, <0x12600 0x40>;
++		clocks = <&crt_clk 25>, <&crt_clk 31>;	/* CLK_EN1: CR, SD_IP */
++		clock-names = "cr", "sd_ip";
++		resets = <&reset2 RTD1295_RSTN_CR>;
++		realtek,crt = <&crt>;
++		interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
++		bus-width = <4>;
++		cap-sd-highspeed;
++	};
++
++	/*
++	 * The 8 GiB eMMC: a DesignWare MSHC with a Realtek wrapper at
++	 * +0x400. The boot loader has set up its pins, pads and 1.8 V;
++	 * the driver sets the EMMC PLL in CRT and syncs SB2 before each
++	 * DMA. No resets: RSTN_EMMC would also reset the wrapper's
++	 * clock generator that the boot loader set.
++	 */
++	emmc: mmc@12000 {
++		compatible = "realtek,rtd1295-emmc";
++		reg = <0x12000 0x600>;
++		interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crt_clk 24>, <&crt_clk 28>;	/* CLK_EN1: EMMC, EMMC_IP */
++		clock-names = "biu", "ip";
++		realtek,crt = <&crt>;	/* the EMMC PLL */
++		realtek,sb2 = <&sb2>;	/* to sync posted writes before DMA */
++		bus-width = <8>;
++		max-frequency = <200000000>;
++		cap-mmc-highspeed;
++		mmc-hs200-1_8v;
++		non-removable;
++		no-sd;
++		no-sdio;
++	};
++
++	/*
++	 * The only RJ45: the SoC's own gigabit MAC. Field-for-field the
++	 * same node as the BPI-W2, and the same values as this board's
++	 * factory DTB (compatible "Realtek,r8168", ext-phy-id 1,
++	 * rgmii-voltage 1, delays 0, MAC VER 42). The second reg entry
++	 * is the ISO block, which the driver maps with of_iomap().
++	 */
++	gmac: ethernet@16000 {
++		compatible = "Realtek,r8168";
++		reg = <0x16000 0x1000>, <0x7000 0x1000>;
++		interrupts = <GIC_SPI 22 IRQ_TYPE_LEVEL_HIGH>;
++		resets = <&iso_reset RTD1295_ISO_RSTN_GMAC>,
++			 <&iso_reset RTD1295_ISO_RSTN_GPHY>;
++		reset-names = "gmac", "gphy";
++		realtek,sb2 = <&sb2>;	/* to sync descriptors out to DDR */
++		rtl-config = <1>;
++		mac-version = <42>;	/* RTL_GIGA_MAC_VER_42 */
++		output-mode = <0>;	/* embedded PHY */
++		rgmii-voltage = <1>;
++		rgmii-tx-delay = <0>;
++		rgmii-rx-delay = <0>;
++		ext-phy-id = <1>;
++	};
++
++	/*
++	 * Port 0: the OTG-capable controller. The factory DTB runs it as
++	 * dr_mode (otg); on a NAS there is no gadget use, so it is a
++	 * plain host port. Port power (VBUS) is whatever the bootloader
++	 * set -- the BSP drives it from its "Realtek,usb-manager"
++	 * through ISO GPIOs 1/31/32, and mainline has no equivalent.
++	 */
++	usb_drd_usb2phy: usb-phy@13214 {
++		compatible = "realtek,rtd1295-usb2phy";
++		reg = <0x13214 0x4>, <0x28280 0x4>;
++		#phy-cells = <0>;
++	};
++
++	usb_drd_usb3phy: usb-phy@13210 {
++		compatible = "realtek,rtd1295-usb3phy";
++		reg = <0x13210 0x4>;
++		#phy-cells = <0>;
++	};
++
++	usb@13200 {
++		compatible = "realtek,rtd1295-dwc3", "realtek,rtd-dwc3";
++		reg = <0x13200 0x140>, <0x13360 0x4>;
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		usb@20000 {
++			compatible = "snps,dwc3";
++			clocks = <&crt_clk RTD129X_CLK_EN_USB>;
++			clock-names = "bus_early";
++			resets = RTD129X_USB_RESETS;
++			reg = <0x20000 0x9000>;
++			interrupts = <GIC_SPI 21 IRQ_TYPE_LEVEL_HIGH>;
++			phys = <&usb_drd_usb2phy>, <&usb_drd_usb3phy>;
++			phy-names = "usb2-phy", "usb3-phy";
++			dr_mode = "host";
++			snps,dis_u2_susphy_quirk;
++		};
++	};
++
++	/* Port 1: USB 2.0 host */
++	usb_u2host_usb2phy: usb-phy@13c14 {
++		compatible = "realtek,rtd1295-usb2phy";
++		reg = <0x13c14 0x4>, <0x31280 0x4>;
++		#phy-cells = <0>;
++	};
++
++	usb@13c00 {
++		compatible = "realtek,rtd1295-dwc3", "realtek,rtd-dwc3";
++		reg = <0x13c00 0x140>, <0x13d60 0x4>;
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		usb@29000 {
++			compatible = "snps,dwc3";
++			clocks = <&crt_clk RTD129X_CLK_EN_USB>;
++			clock-names = "bus_early";
++			resets = RTD129X_USB_RESETS;
++			reg = <0x29000 0x9000>;
++			interrupts = <GIC_SPI 21 IRQ_TYPE_LEVEL_HIGH>;
++			phys = <&usb_u2host_usb2phy>;
++			phy-names = "usb2-phy";
++			dr_mode = "host";
++			maximum-speed = "high-speed";
++			snps,dis_u2_susphy_quirk;
++		};
++	};
++
++	/* Port 3: USB 3.0 host */
++	usb_u3host_usb2phy: usb-phy@13e14 {
++		compatible = "realtek,rtd1295-usb2phy";
++		reg = <0x13e14 0x4>, <0x1f8280 0x4>;
++		#phy-cells = <0>;
++	};
++
++	usb_u3host_usb3phy: usb-phy@13e10 {
++		compatible = "realtek,rtd1295-usb3phy";
++		reg = <0x13e10 0x4>;
++		#phy-cells = <0>;
++	};
++
++	usb@13e00 {
++		compatible = "realtek,rtd1295-dwc3", "realtek,rtd-dwc3";
++		reg = <0x13e00 0x140>, <0x13f60 0x4>;
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++
++		usb@1f0000 {
++			compatible = "snps,dwc3";
++			clocks = <&crt_clk RTD129X_CLK_EN_USB>;
++			clock-names = "bus_early";
++			resets = RTD129X_USB_RESETS;
++			reg = <0x1f0000 0x9000>;
++			interrupts = <GIC_SPI 21 IRQ_TYPE_LEVEL_HIGH>;
++			phys = <&usb_u3host_usb2phy>, <&usb_u3host_usb3phy>;
++			phy-names = "usb2-phy", "usb3-phy";
++			dr_mode = "host";
++			snps,dis_u2_susphy_quirk;
++		};
++	};
++
++	/*
++	 * SATA and the two M.2 B-key slots. The generic AHCI driver with
++	 * phy-rtd1295-sata; both slots are wired (the factory DTB keeps
++	 * both ports on). Slot power comes from the regulators above.
++	 */
++	sata_phy: phy@3ff00 {
++		compatible = "realtek,rtd1295-sata-phy";
++		reg = <0x3ff00 0x100>;
++		clocks = <&crt_clk 7>, <&crt_clk 58>;	/* CLK_EN1 7, CLK_EN2 26: SATA_ALIVE_0/1 */
++		clock-names = "alive0", "alive1";
++		resets = <&reset1 RTD1295_RSTN_SATA_PHY_0>,
++			 <&reset1 RTD1295_RSTN_SATA_PHY_POW_0>,
++			 <&reset4 RTD1295_RSTN_SATA_PHY_1>,
++			 <&reset4 RTD1295_RSTN_SATA_PHY_POW_1>;
++		reset-names = "phy0", "pow0", "phy1", "pow1";
++		realtek,sb2 = <&sb2>;	/* SATA_PHY_CTRL, chip revision */
++		#phy-cells = <1>;
++	};
++
++	sata: sata@3f000 {
++		compatible = "realtek,rtd1295-ahci", "generic-ahci";
++		reg = <0x3f000 0xf00>;
++		interrupts = <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crt_clk 2>, <&crt_clk 57>;	/* CLK_EN1 2, CLK_EN2 25: SATA_0/1 */
++		resets = <&reset1 RTD1295_RSTN_SATA_0>,
++			 <&reset4 RTD1295_RSTN_SATA_1>;
++		ports-implemented = <0x3>;	/* reads 0 out of reset */
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		sata-port@0 {
++			reg = <0>;
++			phys = <&sata_phy 0>;
++			target-supply = <&sata0_power>;	/* misc_gpio 56 */
++		};
++
++		sata-port@1 {
++			reg = <1>;
++			phys = <&sata_phy 1>;
++			target-supply = <&sata1_power>;	/* iso_gpio 15 */
++		};
++	};
++};
++
++/*
++ * ──────────────────────────────────────────────────────────────────
++ * Next steps, coordinates from the factory DTB (gailal_arm1.dts):
++ *
++ * PCIe slot1 -- the RTL8822CE WiFi hangs here. reg = <0x4e000 0x1000>,
++ * <0x4f000 0x1000>, <0x1c600 0x100>, <0x1a000 0x300>, <0x12000 0x1000>,
++ * interrupt parent GIC SPI 61. Needs a mainline RTD1296 PCIe host
++ * driver -- none exists on this kernel line yet (only RTD1395 has
++ * one). Until then this board runs wired-only.
++ *
++ * LEDs / keys / fan -- the factory power-management node drives the
++ * fan through a PWM (phandle 0x52); the LEDs and the power button
++ * sit on the ISO and MISC GPIOs (misc_gpio 97/98 for LEDs on the
++ * reference design -- verify against your unit before wiring them).
++ *
++ * IR -- irda@98007400 is on in the factory DTB; rtd1295-ir (mainline)
++ * would need the ISO pinmux bits for IR_RX.
++ *
++ * CPU DVFS -- the CPU rail's PMIC is not identified on this board.
++ * When it is, add the OPP table, the cpu-supply link and the
++ * cooling-maps (see rtd1296-bananapi-w2.dts for the pattern).
++ *
++ * Audio / HDMI -- this board has no display output; keep
++ * RTD129X_AUDIO_FW=no and leave the ACPU nodes out. If audio is ever
++ * wanted, copy the acpu node and the ACPU reserved-memory regions
++ * from rtd1296-bananapi-w2.dts.
++ * ──────────────────────────────────────────────────────────────────
++ */
+
+-- 
+2.43.0
