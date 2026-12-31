@@ -11,16 +11,21 @@ name: Build ME-A02 (RTD1296) Armbian image (manual)
 #     0001-0062 之后）
 #   - 不需要 u-boot fork：家族自带 mainline v2026.10 +
 #     bananapi-w2_defconfig（同 SoC）
-#   - RTD129X_AUDIO_FW=no：本板无显示/音频，跳过 bluecore 固件
-#   - 仅 CLI 镜像（DESKTOP_SUPPORT=no，headless NAS）
+#   - RTD129X_AUDIO_FW=no：本板无显示/音频硬件，跳过 bluecore 固件
+#     （桌面镜像只能通过 VNC/xrdp 远程使用，本板没有视频输出）
+#
+# 镜像变体：默认 minimal（CLI）；可选 desktop-gnome/kde/xfce，
+# 桌面等级 desktop_tier 可选 minimal/mid/full（默认 minimal）。
+# variants 支持逗号分隔多选（如 minimal,desktop-gnome），matrix 自动
+# 展开 release × variant 笛卡尔积并行编译。
 #
 # 钉死的 armbian/build commit 6e6e3d098cb6 已核验包含
 # realtek-rtd129x 家族（config/sources/families/realtek-rtd129x.conf
 # 与 config/boards/bananapiw2.csc 均存在）。升级前先重验。
 #
-# 产物：SD 布局镜像（img.xz，U-Boot 在 40KiB 扇区 80）可直接写 SD 卡
-# 试启（不动 eMMC）；eMMC 部署所需的 u-boot.bin 在 deb 包里，启动区
-# 镜像须用自机 hwsetting 组装（tools/mkbootarea-mea02.py），不在 CI 做。
+# 产物：SD 布局镜像（img.xz，U-Boot 在 40KiB 扇区 80）；
+# eMMC 部署所需的 u-boot.bin 在 deb 包里，启动区镜像须用自机
+# hwsetting 组装（tools/mkbootarea-mea02.py），不在 CI 做。
 
 on:
   workflow_dispatch:
@@ -38,6 +43,20 @@ on:
         options:
           - current
           - edge
+      desktop_tier:
+        description: 'Desktop package tier (minimal/mid/full)'
+        required: false
+        default: 'minimal'
+        type: choice
+        options:
+          - minimal
+          - mid
+          - full
+      variants:
+        description: 'Image variants: comma list of minimal/desktop-gnome/desktop-kde/desktop-xfce (empty = minimal only)'
+        required: false
+        default: 'minimal'
+        type: string
 
 permissions:
   contents: write   # 发布 release 需要
@@ -61,7 +80,7 @@ jobs:
           echo "reldate=$(date -u +'%Y-%m-%d %H:%M UTC')" >> $GITHUB_OUTPUT
 
   matrix_prep:
-    name: Prepare release matrix
+    name: Prepare image matrix
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.mk.outputs.matrix }}
@@ -70,17 +89,46 @@ jobs:
         id: mk
         run: |
           RELEASES_RAW=$(echo '${{ inputs.release }}' | tr -d '[:space:]')
+          VARIANTS_RAW=$(echo '${{ inputs.variants }}' | tr -d '[:space:]')
+
+          ALL_VARIANTS='[
+            {"variant":"minimal","build_minimal":"yes","build_desktop":"no"},
+            {"variant":"desktop-gnome","build_minimal":"no","build_desktop":"yes","desktop_environment":"gnome"},
+            {"variant":"desktop-kde","build_minimal":"no","build_desktop":"yes","desktop_environment":"kde-plasma"},
+            {"variant":"desktop-xfce","build_minimal":"no","build_desktop":"yes","desktop_environment":"xfce"}
+          ]'
+
+          if [ -z "$VARIANTS_RAW" ]; then
+            VARIANT_LIST='[{"variant":"minimal","build_minimal":"yes","build_desktop":"no"}]'
+          else
+            VARIANT_LIST=$(echo "$ALL_VARIANTS" | jq -c --arg want "$VARIANTS_RAW" '
+              ($want | split(",") | map(select(length > 0))) as $wanted
+                | [ .[] | select(.variant as $v | ($wanted | any(. == $v or ($v | endswith("-" + .))))) ]
+              ')
+          fi
+
           RELEASE_LIST=$(echo "$RELEASES_RAW" | jq -R -s 'split(",") | map(select(length > 0))')
           echo "releases: $(echo "$RELEASE_LIST" | jq -r '. | join(", ")')"
-          MATRIX=$(jq -n --argjson releases "$RELEASE_LIST" \
-            '[$releases[] | {"release": .}]')
+          echo "variants: $(echo "$VARIANT_LIST" | jq -r '[.[].variant] | join(", ")')"
+
+          # Cross-product: release × variant
+          MATRIX=$(jq -n \
+            --argjson releases "$RELEASE_LIST" \
+            --argjson variants "$VARIANT_LIST" \
+            '[
+              $releases[] as $rel |
+              $variants[] as $var |
+              $var + {"release": $rel}
+            ]')
+
           echo "$MATRIX" | jq -e 'length > 0' >/dev/null || {
-            echo "::error::matrix 为空，请检查 release 输入"; exit 1;
+            echo "::error::matrix 为空，请检查 release/variants 输入"; exit 1;
           }
           echo "matrix=$(echo "$MATRIX" | jq -c .)" >> $GITHUB_OUTPUT
+          echo "selected: $(echo "$MATRIX" | jq -r '.[].release + "/" + .[].variant' | sort | paste -sd, -)"
 
   build-image:
-    name: Image ${{ matrix.release }}
+    name: Image ${{ matrix.release }}/${{ matrix.variant }}
     needs: [ timestamp, matrix_prep ]
     runs-on: ubuntu-latest
     timeout-minutes: 360
@@ -127,19 +175,26 @@ jobs:
       - name: Build the image
         working-directory: build
         run: |
-          # 无显示/音频的 NAS：跳过 bluecore 音频固件与 ACPU
+          # 无显示/音频硬件的板子：跳过 bluecore 音频固件与 ACPU
+          # （桌面变体只能 VNC/xrdp 远程使用）
           export RTD129X_AUDIO_FW=no
+          # CI has no tty: every interactive dialog must be answered in advance
+          EXTRA_ARGS=""
+          if [ "${{ matrix.build_desktop }}" = "yes" ]; then
+            EXTRA_ARGS="DESKTOP_ENVIRONMENT=${{ matrix.desktop_environment }} DESKTOP_TIER=${{ inputs.desktop_tier }}"
+          fi
           ./compile.sh build \
             BOARD=etsme-mea02 \
             BRANCH=${{ inputs.branch }} \
             RELEASE=${{ matrix.release }} \
             KERNEL_CONFIGURE=no \
-            BUILD_MINIMAL=yes \
-            BUILD_DESKTOP=no \
+            BUILD_MINIMAL=${{ matrix.build_minimal }} \
+            BUILD_DESKTOP=${{ matrix.build_desktop }} \
             BUILD_STABLE=no \
             EXPERT=yes \
             KERNEL_GIT_CACHE_TTL=300 \
-            COMPRESS_OUTPUTIMAGE=sha,xz
+            COMPRESS_OUTPUTIMAGE=sha,xz \
+            $EXTRA_ARGS
 
       - name: Collect image outputs
         id: outputs
@@ -163,7 +218,7 @@ jobs:
       - name: Upload as workflow artifact (backup)
         uses: actions/upload-artifact@v4
         with:
-          name: armbian-etsme-mea02-image-${{ matrix.release }}-${{ inputs.branch }}
+          name: armbian-etsme-mea02-image-${{ matrix.release }}-${{ matrix.variant }}-${{ inputs.branch }}
           path: release-assets/*
           if-no-files-found: ignore
           retention-days: 7
@@ -178,12 +233,12 @@ jobs:
 
             - Build started: ${{ needs.timestamp.outputs.reldate }}
             - Kernel: mainline `${{ inputs.branch == 'edge' && '7.4' || '7.3' }}` + realtek-rtd129x patches (0001-0062) + 0063 board DTS
-            - Userspace: ${{ matrix.release }}
+            - Userspace: ${{ matrix.release }} / ${{ matrix.variant }}${{ matrix.build_desktop == 'yes' && format(' (tier: {0})', inputs.desktop_tier) || '' }}
             - U-Boot: mainline v2026.10 (bananapi-w2_defconfig)
 
-            烧写（SD 卡试启，不动 eMMC）：`xz -d` 解压后 dd / balenaEtcher 写入 SD 卡。
-            eMMC 部署：不要直接刷 stock 启动区镜像，须用自机 hwsetting 组装
-            （tools/mkbootarea-mea02.py），见 readme-mea02.md。
+            烧写：本板无 SD 卡槽。试启用 TFTP 内存启动（见 tftp-boot-mea02.txt）；
+            eMMC 部署须用自机 hwsetting 组装启动区（tools/mkbootarea-mea02.py），
+            不要直接把镜像 dd 进 eMMC 后期望开箱即启动。
           prerelease: false
           allowUpdates: true
           removeArtifacts: false
@@ -195,7 +250,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: armbian-etsme-mea02-logs-${{ matrix.release }}-${{ inputs.branch }}
+          name: armbian-etsme-mea02-logs-${{ matrix.release }}-${{ matrix.variant }}-${{ inputs.branch }}
           path: |
             build/output/logs/**
             build/logs/**

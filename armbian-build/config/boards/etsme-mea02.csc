@@ -23,13 +23,13 @@ BOOTCONFIG="bananapi-w2_defconfig"
 KERNEL_TARGET="current,edge"
 KERNEL_TEST_TARGET="current"
 BOOT_FDT_FILE="realtek/rtd1296-etsme-mea02.dtb"
-DESKTOP_SUPPORT="no"
 
 # Family notes that matter for this board:
 #  - SERIALCON is set by the family (ttyS0:115200) -- matches the
 #    board's console.
 #  - Build with RTD129X_AUDIO_FW=no: no display, no audio, and it
 #    saves ~4 MiB of bluecore firmware and the ACPU reserved memory.
+#    Desktop variants therefore work only via VNC/xrdp (no video out).
 #  - The Armbian image is SD-shaped (U-Boot at 40 KiB, sector 80).
 #    For eMMC, write the boot area at 0x20000 with YOUR OWN
 #    hwsetting/fsbl/tee/bl31 -- see tools/mkbootarea-mea02.py in this
