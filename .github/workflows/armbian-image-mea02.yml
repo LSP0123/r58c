@@ -112,7 +112,11 @@ jobs:
               ')
           fi
 
-          RELEASE_LIST=$(echo "$RELEASES_RAW" | jq -R -s 'split(",") | map(select(length > 0))')
+          # 注意：必须用 printf 而不是 echo —— echo 会在末尾追加 \n，而
+          # jq -R -s（slurp）会把它带进字符串，matrix.release 变成
+          # "resolute\n"，渲染进 run 脚本后把 RELEASE= 行的续行符截断，
+          # 后续参数全部丢失、框架弹交互菜单（CI 无 tty → error 43）。
+          RELEASE_LIST=$(printf '%s' "$RELEASES_RAW" | jq -R -s 'split(",") | map(select(length > 0))')
           echo "releases: $(echo "$RELEASE_LIST" | jq -r '. | join(", ")')"
           echo "variants: $(echo "$VARIANT_LIST" | jq -r '[.[].variant] | join(", ")')"
 
@@ -128,6 +132,10 @@ jobs:
 
           echo "$MATRIX" | jq -e 'length > 0' >/dev/null || {
             echo "::error::matrix 为空，请检查 release/variants 输入"; exit 1;
+          }
+          # 防线：矩阵值不得含任何空白（换行会破坏 run 脚本的续行符）
+          echo "$MATRIX" | jq -e 'all(.[]; (.release | test("^\\S+$")) and (.variant | test("^\\S+$")))' >/dev/null || {
+            echo "::error::matrix 值含空白/换行符，检查 release/variants 输入"; exit 1;
           }
           echo "matrix=$(echo "$MATRIX" | jq -c .)" >> $GITHUB_OUTPUT
           echo "selected: $(echo "$MATRIX" | jq -r '.[].release + "/" + .[].variant' | sort | paste -sd, -)"
