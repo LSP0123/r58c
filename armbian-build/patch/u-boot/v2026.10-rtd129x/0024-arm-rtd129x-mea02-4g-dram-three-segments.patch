@@ -1,38 +1,34 @@
 arm: rtd129x: ME-A02 4 GiB DRAM in three segments
 
-ETSME ME-A02（GAIAL-ARM1）有 4 GiB DDR4。U-Boot 板级 dts 沿用
-BPI-W2 的 2 GiB 单段 memory 节点 + CONFIG_NR_DRAM_BANKS=1，启动内核时
-fdt_fixup_memory_banks 把内核 DTB 的 /memory 改写成这 2 GiB——内核
-只能看到 2 GiB（实测 7.3.11："Memory: 1832232K/2097028K available"）。
-内核侧无法自救（u-boot 的 /memory fixup 无条件覆盖）。
+ETSME ME-A02（GAIAL-ARM1）有 4 GiB DDR4。U-Boot 板级 dts 沿用 BPI-W2 的
+2 GiB 单段 memory 节点 + CONFIG_NR_DRAM_BANKS=1，启动内核时
+fdt_fixup_memory_banks 把内核 DTB 的 /memory 改写成这 2 GiB——内核只能
+看到 2 GiB（实测 7.3.11："Memory: 1832232K/2097028K available"）。内核侧
+无法自救（/memory fixup 无条件覆盖）。
 
-按原厂 DTB（gailal_arm1.dtb，从 eMMC 0x2473000 提取，里程碑 1 实测
-3.88G 可用）的三段布局改写 DRAM：
-
+按原厂 DTB（gailal_arm1.dtb，里程碑 1 实测 3.88G 可用）的三段布局改写：
   - 0x0011f000 + 0x97fe1000  （到 rbus 基址 0x98000000）
   - 0x98200000 + 0x66e00000  （rbus 之后，到 0xff000000）
   - 0xff800000 + 0x007f0000  （DRAM 顶端）
 
 改动三处：
-  1) soc.c：dram_init/dram_init_banksize 改为硬编码三段 bank
-     （不再依赖 fdtdec 对多段 memory 节点的语义）；保留 0016 的
-     "单 DRAM 控制器钳 1 GiB"保护（ME-A02 原厂 hwsetting 两条
-     控制器都初始化，DC_SYS_MISC 实测置位，不会触发）。
-  2) soc.c：MMU 表——低段从 2 GiB 扩到 0x98000000，并把两个高段
-     补进映射；否则 initrd/FDT 被 lmb 重定位到高段时会踩未映射区。
-  3) defconfig：CONFIG_NR_DRAM_BANKS=1 → 3。
+  1) soc.c：dram_init/dram_init_banksize 改为硬编码三段 bank（不依赖
+     fdtdec 对多段 memory 节点的语义）；保留 0016 的"单 DRAM 控制器钳
+     1 GiB"保护（本机 DC_SYS_MISC 实测置位，不会触发）。
+  2) soc.c：MMU 表——低段从 2 GiB 扩到 0x98000000，两个高段补进
+     normal 映射；否则 initrd/FDT 被 lmb 重定位到高段会踩未映射区。
+  3) defconfig：CONFIG_NR_DRAM_BANKS=1 -> 3。
 
-U-Boot 自身的代码、堆和加载地址都在低段，不受影响。
+U-Boot 自身代码、堆与加载地址都在低段，不受影响。
 
-注意：本板个别批次在 0x88100000 有 34 MiB 坏区（见内核板级 dts
-rtd1296-etsme-mea02.dts 的 bad-ram 注释与 fnos 仓库记录）。本补丁
-上线后必须先对新增区域跑 memtest，确认无误再存数据；若有坏区，
-在内核 dts 启用 bad-ram 预留节点即可（配方已备好）。
+注意：本板个别批次在 0x88100000 有 34 MiB 坏区（见内核板级 dts 的
+bad-ram 注释）。上线后必须先对新增区域 memtest 再存数据；若测出坏区，
+在内核 dts 启用 bad-ram 预留节点即可。
 
 diff --git a/arch/arm/dts/rtd1296-bananapi-w2.dts b/arch/arm/dts/rtd1296-bananapi-w2.dts
 --- a/arch/arm/dts/rtd1296-bananapi-w2.dts
 +++ b/arch/arm/dts/rtd1296-bananapi-w2.dts
-@@ -32,8 +32,12 @@
+@@ -35,7 +35,14 @@
  	/* The first 0x1f000 bytes are boot ROM. */
  	memory@1f000 {
  		device_type = "memory";
@@ -46,13 +42,13 @@ diff --git a/arch/arm/dts/rtd1296-bananapi-w2.dts b/arch/arm/dts/rtd1296-bananap
 +		      <0x98200000 0x66e00000>,
 +		      <0xff800000 0x7f0000>;
  	};
-
+ 
  	timer {
 diff --git a/arch/arm/mach-rtd129x/soc.c b/arch/arm/mach-rtd129x/soc.c
 --- a/arch/arm/mach-rtd129x/soc.c
 +++ b/arch/arm/mach-rtd129x/soc.c
-@@ -12,16 +12,16 @@ DECLARE_GLOBAL_DATA_PTR;
-
+@@ -25,10 +25,10 @@
+ 
  static struct mm_region rtd129x_mem_map[] = {
  	{
 -		/* DDR, up to 2 GiB */
@@ -64,8 +60,7 @@ diff --git a/arch/arm/mach-rtd129x/soc.c b/arch/arm/mach-rtd129x/soc.c
  		.attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) |
  			 PTE_BLOCK_INNER_SHARE
  	}, {
-@@ -40,12 +40,28 @@ static struct mm_region rtd129x_mem_map[] = {
- 		.attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) |
+@@ -48,6 +48,20 @@
  			 PTE_BLOCK_NON_SHARE |
  			 PTE_BLOCK_PXN | PTE_BLOCK_UXN
  	}, {
@@ -86,10 +81,10 @@ diff --git a/arch/arm/mach-rtd129x/soc.c b/arch/arm/mach-rtd129x/soc.c
  		/* List terminator */
  		0,
  	}
- };
-
- struct mm_region *mem_map = rtd129x_mem_map;
-+
+@@ -117,25 +131,59 @@
+ 	return !(readl(DC_SYS_MISC) & TWO_DCSYS_EN);
+ }
+ 
 +/*
 + * ME-A02 (ETSME ME-A02 / GAIAL-ARM1): 4 GiB DDR in three segments around
 + * the rbus and the high MMIO holes, exactly as the factory DTB
@@ -108,10 +103,9 @@ diff --git a/arch/arm/mach-rtd129x/soc.c b/arch/arm/mach-rtd129x/soc.c
 +	{ 0x98200000, 0x66e00000 },	/* above the rbus, to 0xff000000 */
 +	{ 0xff800000, 0x007f0000 },	/* top of DRAM */
 +};
-
++
  int dram_init(void)
  {
-@@ -54,25 +70,31 @@ int dram_init(void)
 -	int ret = fdtdec_setup_mem_size_base();
 -
 -	if (!ret && rtd129x_one_dc() && gd->ram_base + gd->ram_size > SZ_1G)
@@ -133,7 +127,7 @@ diff --git a/arch/arm/mach-rtd129x/soc.c b/arch/arm/mach-rtd129x/soc.c
 +
 +	return 0;
  }
-
+ 
  int dram_init_banksize(void)
  {
 -	int ret = fdtdec_setup_memory_banksize();
@@ -158,12 +152,17 @@ diff --git a/arch/arm/mach-rtd129x/soc.c b/arch/arm/mach-rtd129x/soc.c
 +
 +	return 0;
  }
-diff --git a/configs/bananapi_w2_defconfig b/configs/bananapi_w2_defconfig
---- a/configs/bananapi_w2_defconfig
-+++ b/configs/bananapi_w2_defconfig
-@@ -1,5 +1,5 @@
- CONFIG_ARM=y
+ 
+ int print_cpuinfo(void)
+diff --git a/configs/bananapi-w2_defconfig b/configs/bananapi-w2_defconfig
+--- a/configs/bananapi-w2_defconfig
++++ b/configs/bananapi-w2_defconfig
+@@ -2,7 +2,7 @@
+ CONFIG_COUNTER_FREQUENCY=27000000
+ CONFIG_POSITION_INDEPENDENT=y
  CONFIG_ARCH_RTD129X=y
 -CONFIG_NR_DRAM_BANKS=1
 +CONFIG_NR_DRAM_BANKS=3
  CONFIG_DEFAULT_DEVICE_TREE="rtd1296-bananapi-w2"
+ CONFIG_OF_LIBFDT_OVERLAY=y
+ CONFIG_SYS_LOAD_ADDR=0x3000000
