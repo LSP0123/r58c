@@ -13,8 +13,10 @@ name: Build ME-A02 (RTD1296) Armbian image (manual)
 #     曾注入的 0064 与 0005 重复且上下文冲突，已废弃移除
 #   - u-boot 侧注入 0024（ME-A02 4G 内存三段布局）、0025
 #     （BOOTSTD_FULL + bootflow scan -b 自动启动）、0026（板卡
-#     标识 etsme-mea02）与 0027（从核 EL2 趴窝：工厂 BL31 链下
-#     从核以 EL2 进入，跳过 EL3-only 寄存器初始化）到家族
+#     标识 etsme-mea02）、0027（从核 EL2 趴窝：工厂 BL31 链下
+#     从核以 EL2 进入，跳过 EL3-only 寄存器初始化）与 0028
+#     （重定位顶钳回第一段 DRAM：修复 0024 的 ram_top 落 MMIO
+#     空洞、U-Boot 死在 "DRAM:" 后无提示符）到家族
 #     patch/u-boot/v2026.10-rtd129x/（排在官方 0001-0023 后）
 #   - 不需要 u-boot fork：家族自带 mainline v2026.10 +
 #     bananapi-w2_defconfig（同 SoC）

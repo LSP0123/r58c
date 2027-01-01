@@ -1,0 +1,41 @@
+arm: rtd129x: keep U-Boot allocations in the first ME-A02 DRAM bank
+
+0024 把 DRAM 改成三段非连续布局后，U-Boot 自身的重定位数学出问题：
+setup_ram_config() 的默认 ram_top = ram_base + get_effective_memsize()
+= 0x1f000 + 0xff5d1000 = 0xff5f0000，落在 0xff000000-0xff800000 的
+MMIO 空洞里。banner/SoC/Model/DRAM 都在这步之前打印（所以看得到），
+随后从 ram_top 向下切的第一块保留区（早期页表）一写入即总线挂死——
+实测：V2 启动区刷入后串口停在 "DRAM:  4 GiB"，无提示符。
+
+board_get_usable_ram_top() 返回第一段顶端 0x98000000（2.4 GiB 连续），
+页表/堆/gd/重定位镜像全部留在第一段内；第二、三段继续用于内核
+/memory fixup 与 initrd/FDT。单 DRAM 控制器钳位路径返回 SZ_1G 保持
+0016 的保护语义。
+
+diff --git a/arch/arm/mach-rtd129x/soc.c b/arch/arm/mach-rtd129x/soc.c
+--- a/arch/arm/mach-rtd129x/soc.c
++++ b/arch/arm/mach-rtd129x/soc.c
+@@ -184,6 +184,23 @@
+ 	}
+ 
+ 	return 0;
++}
++
++/*
++ * ME-A02: the DRAM is three discontiguous segments. The default
++ * ram_base + get_effective_memsize() maths puts the relocation top at
++ * 0xff5f0000, inside the MMIO hole below the top segment, and the
++ * first reservation carved from it (the early page tables) wedges
++ * the bus - U-Boot dies right after printing "DRAM:" with no prompt.
++ * Keep every U-Boot allocation inside the first bank instead: one
++ * contiguous 2.4 GiB.
++ */
++phys_addr_t board_get_usable_ram_top(phys_size_t total_size)
++{
++	if (rtd129x_one_dc())
++		return SZ_1G;
++
++	return mea02_dram_banks[0].start + mea02_dram_banks[0].size;
+ }
+ 
+ int print_cpuinfo(void)
