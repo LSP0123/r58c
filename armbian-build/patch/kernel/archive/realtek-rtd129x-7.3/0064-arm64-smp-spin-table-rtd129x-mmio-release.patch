@@ -1,0 +1,79 @@
+arm64: smp: spin-table: treat RTD129x cpu-release-addr as MMIO
+
+RTD129x 的 cpu-release-addr（0x9801aa44）不是内存，而是 pinctrl 寄存器区
+（0x9801a000 + 0xa44）里的 SoC"从核释放"硬件握手寄存器。上游
+smp_spin_table_cpu_prepare() 按"内存"假设处理它：ioremap_cache 的
+MT_NORMAL 映射 + writeq_relaxed 64 位写 + dcache_clean_inval_poc——
+这些打到非内存区域上，释放地址到不了硬件：从核收不到唤醒，每核 5 秒
+超时，"CPUx: failed to come online"，系统单核运行（实测 7.3.11，
+ETSME ME-A02 + Armbian mainline U-Boot 的 spin-table 注入路径）。
+
+原厂 BSP（drivers/soc/realtek/rtd129x/rtd129x_spin_table.c，
+enable-method "rtk-spin-table"）的做法是设备映射 ioremap() +
+32 位 writel_relaxed()，且无需 cache 维护。本补丁把标准 spin-table
+路径改成同样的写法（本补丁目录只服务 rtd129x 家族构建，不影响其他
+平台的 spin-table 用户）。
+
+移植自 langger8888/rtd1296-fnos-port 的 kernel/patches/0003。
+
+--- a/arch/arm64/kernel/smp_spin_table.c
++++ b/arch/arm64/kernel/smp_spin_table.c
+@@ -65,34 +65,43 @@
+ 
+ static int smp_spin_table_cpu_prepare(unsigned int cpu)
+ {
+-	__le64 __iomem *release_addr;
++	__le32 __iomem *release_addr;
+ 	phys_addr_t pa_holding_pen = __pa_symbol(secondary_holding_pen);
+ 
+ 	if (!cpu_release_addr[cpu])
+ 		return -ENODEV;
+ 
+ 	/*
+-	 * The cpu-release-addr may or may not be inside the linear mapping.
+-	 * As ioremap_cache will either give us a new mapping or reuse the
+-	 * existing linear mapping, we can use it to cover both cases. In
+-	 * either case the memory will be MT_NORMAL.
++	 * ★ Realtek RTD129x 适配（移植 langger8888/rtd1296-fnos-port
++	 *   kernel/patches/0003，上下文按 v7.3 对齐）——与上游的差异：
++	 *
++	 * RTD129x 的 cpu-release-addr（0x9801aa44）不是内存，而是
++	 * pinctrl@9801A000 寄存器区（0x9801a000 + 0xa44）里的 SoC
++	 * "从核释放"硬件握手寄存器。原厂 BSP 的实现
++	 * (drivers/soc/realtek/rtd129x/rtd129x_spin_table.c，
++	 * enable-method = "rtk-spin-table") 用的是：
++	 *
++	 *   1) ioremap()      —— 设备映射(PROT_DEVICE_nGnRE)，
++	 *                       而非 ioremap_cache() 的 MT_NORMAL；
++	 *   2) writel_relaxed —— 32 位写，而非 writeq_relaxed 的 64 位写。
++	 *
++	 * 上游按"内存"假设用 cacheable 64 位写 + dcache_clean_inval_poc
++	 * 写这个寄存器，释放地址到不了硬件：从核收不到唤醒，每核 5 秒
++	 * 超时（"CPUx: failed to come online"，实测 7.3.11 在 ME-A02 +
++	 * Armbian mainline U-Boot 的 spin-table 注入路径下系统单核运行）。
++	 * 设备映射下也没有 cache 需要同步，保留 dcache 维护反而会在非
++	 * cacheable 区域上触发 cache 维护操作。
+ 	 */
+-	release_addr = ioremap_cache(cpu_release_addr[cpu],
+-				     sizeof(*release_addr));
++	release_addr = ioremap(cpu_release_addr[cpu], sizeof(*release_addr));
+ 	if (!release_addr)
+ 		return -ENOMEM;
+ 
+ 	/*
+ 	 * We write the release address as LE regardless of the native
+-	 * endianness of the kernel. Therefore, any boot-loaders that
+-	 * read this address need to convert this address to the
+-	 * boot-loader's endianness before jumping. This is mandated by
+-	 * the boot protocol.
++	 * endianness of the kernel.  RTD129x 的这个寄存器是 32 位宽，
++	 * U-Boot 的从核趴窝循环读的也是它的低 32 位（ldr w0）。
+ 	 */
+-	writeq_relaxed(pa_holding_pen, release_addr);
+-	dcache_clean_inval_poc((__force unsigned long)release_addr,
+-			    (__force unsigned long)release_addr +
+-				    sizeof(*release_addr));
++	writel_relaxed((u32)pa_holding_pen, release_addr);
+ 
+ 	/*
+ 	 * Send an event to wake up the secondary CPU.

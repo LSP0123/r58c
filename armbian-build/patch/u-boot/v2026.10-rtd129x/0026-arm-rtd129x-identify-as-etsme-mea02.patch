@@ -1,0 +1,37 @@
+arm: rtd129x: identify the board as ETSME ME-A02
+
+ME-A02 复用 bananapi_w2_defconfig 与 rtd1296-bananapi-w2.dts（同 SoC
+参考板），导致 U-Boot banner 尾串与 Model 行一直显示 BPI-W2，与实际
+设备不符（内核侧 Model: ETSME ME-A02、hostname etsme-mea02 均正确），
+排障与留档时容易误导。
+
+改两处：
+  1) defconfig：CONFIG_IDENT_STRING " BPI-W2" → " etsme-mea02"
+     （banner 尾串，即 "U-Boot ... (date) etsme-mea02"）
+  2) 板级 dts：model = "ETSME ME-A02"，compatible 加 "etsme,mea02"。
+     U-Boot 没有任何按 "bananapi,bpi-w2" 根 compatible 匹配的代码
+     （board/bananapi/bpi-w2/ 只是空壳板目录），改兼容串无副作用。
+     文件名不改：改名需动 dts Makefile 与 DEFAULT_DEVICE_TREE，
+     无功能收益，纯增风险。
+
+diff --git a/arch/arm/dts/rtd1296-bananapi-w2.dts b/arch/arm/dts/rtd1296-bananapi-w2.dts
+--- a/arch/arm/dts/rtd1296-bananapi-w2.dts
++++ b/arch/arm/dts/rtd1296-bananapi-w2.dts
+@@ -5,9 +5,9 @@
+
+ / {
+-	compatible = "bananapi,bpi-w2", "realtek,rtd1296";
+-	model = "Banana Pi BPI-W2";
++	compatible = "etsme,mea02", "realtek,rtd1296";
++	model = "ETSME ME-A02";
+ 	#address-cells = <1>;
+ 	#size-cells = <1>;
+
+diff --git a/configs/bananapi_w2_defconfig b/configs/bananapi_w2_defconfig
+--- a/configs/bananapi_w2_defconfig
++++ b/configs/bananapi_w2_defconfig
+@@ -17,3 +17,3 @@
+ CONFIG_COUNTER_FREQUENCY=27000000
+-CONFIG_IDENT_STRING=" BPI-W2"
++CONFIG_IDENT_STRING=" etsme-mea02"
+ CONFIG_SYS_PROMPT="=> "

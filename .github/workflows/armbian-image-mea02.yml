@@ -8,7 +8,11 @@ name: Build ME-A02 (RTD1296) Armbian image (manual)
 #   - 不需要 kernel fork：rtd129x 家族走 kernel.org mainline
 #     7.3(current)/7.4(edge)，板级 DTS 以补丁形式注入 build 仓库的
 #     patch/kernel/archive/realtek-rtd129x-7.x/ 目录（排在官方
-#     0001-0062 之后）
+#     0001-0062 之后）；kernel 侧追加 0064（SMP：spin-table 的
+#     cpu-release-addr 按 MMIO 寄存器处理）
+#   - u-boot 侧注入 0024（ME-A02 4G 内存三段布局）与 0025
+#     （BOOTSTD_FULL + bootflow scan -b 自动启动）到家族
+#     patch/u-boot/v2026.10-rtd129x/（排在官方 0001-0023 后）
 #   - 不需要 u-boot fork：家族自带 mainline v2026.10 +
 #     bananapi-w2_defconfig（同 SoC）
 #   - RTD129X_AUDIO_FW=no：本板无显示/音频硬件，跳过 bluecore 固件
@@ -174,7 +178,7 @@ jobs:
           ref: 77c6b5db09a0a75ea2a9d89c9754f43b661b8033
           path: build
 
-      - name: Install the board file and the kernel DTS patch
+      - name: Install the board file and the kernel/U-Boot patches
         run: |
           cp armbian-build/config/boards/etsme-mea02.csc build/config/boards/
           # 板级 DTS 补丁（0063）注入家族现存的全部 rtd129x 补丁目录
@@ -183,11 +187,28 @@ jobs:
           found=0
           for d in build/patch/kernel/archive/realtek-rtd129x-*/; do
             cp armbian-build/patch/kernel/archive/realtek-rtd129x-7.3/0063-*.patch "$d"
+            case "$d" in
+              *-7.3/)
+                # 0064 只进 7.3：smp_spin_table.c 的 MMIO 释放寄存器适配，
+                # 上下文按 v7.3 对齐；7.4/edge 未验证，保持 0063 单板级补丁
+                cp armbian-build/patch/kernel/archive/realtek-rtd129x-7.3/0064-*.patch "$d"
+                ;;
+            esac
             found=1
             echo "--- $d"; ls -l "$d" | tail -3
           done
           [ "$found" = 1 ] || { echo "::error::未找到 realtek-rtd129x 补丁目录（armbian/build pin 过旧？）"; exit 1; }
           ls -l build/config/boards/etsme-mea02.csc
+          # U-Boot：ME-A02 专属补丁（0024 4G 内存三段布局 + 0025 自动
+          # 启动 BOOTSTD_FULL），追加进家族 v2026.10-rtd129x 补丁目录
+          # （排在官方 0001-0023 之后按序号应用）
+          if [ -d build/patch/u-boot/v2026.10-rtd129x ]; then
+            cp armbian-build/patch/u-boot/v2026.10-rtd129x/00*.patch \
+               build/patch/u-boot/v2026.10-rtd129x/
+            echo "--- u-boot patches"; ls -l build/patch/u-boot/v2026.10-rtd129x/ | tail -4
+          else
+            echo "::error::未找到 v2026.10-rtd129x u-boot 补丁目录"; exit 1
+          fi
 
       - name: Build the image
         working-directory: build
