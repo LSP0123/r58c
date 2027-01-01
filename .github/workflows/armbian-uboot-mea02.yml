@@ -1,0 +1,150 @@
+name: Build ME-A02 U-Boot only (fast, manual)
+
+# 手动触发的「只编 u-boot」快速通道。适用场景：修复只动 u-boot 侧补丁
+# （0024-0028），而内核/rootfs 与板上完全一致时——省去约 1.5 小时的
+# 内核编译，15~25 分钟拿到 linux-u-boot-etsme-mea02-*.deb。
+#
+# 与 armbian-image-mea02.yml（全量镜像）的差异：
+#   - 构建命令 ./compile.sh u-boot：只出 u-boot deb，无内核/rootfs/镜像
+#   - 无 QEMU：u-boot 为纯交叉编译，不进 arm64 chroot
+#   - 不注入内核补丁（0063 板级 DTS 只影响内核）
+#   - 独立 concurrency 组，可与全量镜像 run 并行
+# 钉死同一 armbian/build commit 77c6b5db09a0；U-Boot 补丁集与全量
+# workflow 完全一致（官方 0001-0023 + 0024/0025/0026/0027/0028），
+# 产物 u-boot.bin 与全量构建同源同内容。
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Branch context (current=7.3 / edge=7.4，u-boot 均为 v2026.10)'
+        required: false
+        default: 'current'
+        type: choice
+        options:
+          - current
+          - edge
+
+permissions:
+  contents: write
+
+concurrency:
+  group: uboot-mea02-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  uboot:
+    name: U-Boot ${{ inputs.branch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout submission repo
+        uses: actions/checkout@v4
+
+      - name: Maximize disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet \
+                       /usr/local/graalvm /opt/hostedtoolcache/CodeQL \
+                       /usr/share/swift /usr/local/.ghcup 2>/dev/null || true
+          sudo docker image prune -a -f >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Checkout armbian/build (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: armbian/build
+          ref: 77c6b5db09a0a75ea2a9d89c9754f43b661b8033
+          path: build
+
+      - name: Install the board file and U-Boot patches
+        run: |
+          cp armbian-build/config/boards/etsme-mea02.csc build/config/boards/
+          ls -l build/config/boards/etsme-mea02.csc
+          # U-Boot：ME-A02 专属补丁（0024 4G 内存三段布局 + 0025 自动
+          # 启动 BOOTSTD_FULL + 0026 板卡标识 + 0027 从核 EL2 趴窝 +
+          # 0028 重定位顶钳回第一段 DRAM），追加进家族 v2026.10-rtd129x
+          # 补丁目录（排在官方 0001-0023 之后按序号应用）
+          if [ -d build/patch/u-boot/v2026.10-rtd129x ]; then
+            cp armbian-build/patch/u-boot/v2026.10-rtd129x/00*.patch \
+               build/patch/u-boot/v2026.10-rtd129x/
+            echo "--- u-boot patches (tail)"; ls -l build/patch/u-boot/v2026.10-rtd129x/ | tail -6
+          else
+            echo "::error::未找到 v2026.10-rtd129x u-boot 补丁目录（armbian/build pin 过旧？）"; exit 1
+          fi
+
+      - name: Build U-Boot only
+        working-directory: build
+        run: |
+          # 无显示/音频硬件的板子：跳过 bluecore 音频固件
+          export RTD129X_AUDIO_FW=no
+          # CI 无 tty：预答交互。新框架命令为 u-boot，若 pin 变更导致
+          # 命令改名则回退旧名 uboot
+          ./compile.sh u-boot \
+            BOARD=etsme-mea02 \
+            BRANCH=${{ inputs.branch }} \
+            EXPERT=yes \
+            BUILD_STABLE=no || \
+          ./compile.sh uboot \
+            BOARD=etsme-mea02 \
+            BRANCH=${{ inputs.branch }} \
+            EXPERT=yes \
+            BUILD_STABLE=no
+
+      - name: Collect outputs
+        run: |
+          mkdir -p release-assets
+          ls -lh build/output/debs/ || true
+          find build/output/debs/ -maxdepth 3 -type f -name 'linux-u-boot-*' \
+            -exec cp {} release-assets/ \; 2>/dev/null || true
+          echo "files:"; ls -lh release-assets/
+          if [ -z "$(ls release-assets/ 2>/dev/null)" ]; then
+            echo "::error::未发现 u-boot deb 产物"; exit 1
+          fi
+          (cd release-assets && sha256sum * | tee SHA256SUMS.txt)
+
+      - name: Timestamp
+        id: ts
+        run: |
+          echo "reltitle=uboot-$(date -u +'%Y%m%d-%H%M')" >> $GITHUB_OUTPUT
+          echo "reldate=$(date -u +'%Y-%m-%d %H:%M UTC')" >> $GITHUB_OUTPUT
+
+      - name: Upload as workflow artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: armbian-etsme-mea02-uboot-${{ inputs.branch }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Publish u-boot deb to GitHub Release
+        uses: ncipollo/release-action@v1
+        with:
+          tag: ${{ steps.ts.outputs.reltitle }}
+          name: ${{ steps.ts.outputs.reltitle }}
+          body: |
+            U-Boot only build for **ETSME ME-A02** (`etsme-mea02`, Realtek RTD1296PB)
+
+            - Build started: ${{ steps.ts.outputs.reldate }}
+            - U-Boot: mainline v2026.10 (bananapi-w2_defconfig) + rtd129x 官方补丁 0001-0023 + ME-A02 专属 0024-0028
+            - 快速通道：仅编译 u-boot deb，不含内核/rootfs/镜像；与全量构建同源同补丁
+
+            用途：eMMC 启动区组装原料（tools/mkbootarea-mea02.py，配自机
+            hwsetting），或 boot ROM YMODEM RAM 引导。内核/rootfs 与
+            run 53090360480（release 20270101-0447）完全一致，无需更换。
+          prerelease: false
+          allowUpdates: true
+          removeArtifacts: false
+          updateOnlyUnreleased: false
+          artifacts: release-assets/*
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: armbian-etsme-mea02-uboot-logs-${{ inputs.branch }}
+          path: |
+            build/output/logs/**
+            build/logs/**
+          if-no-files-found: ignore
+          retention-days: 7
