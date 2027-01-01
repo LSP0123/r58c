@@ -8,10 +8,13 @@ name: Build ME-A02 (RTD1296) Armbian image (manual)
 #   - 不需要 kernel fork：rtd129x 家族走 kernel.org mainline
 #     7.3(current)/7.4(edge)，板级 DTS 以补丁形式注入 build 仓库的
 #     patch/kernel/archive/realtek-rtd129x-7.x/ 目录（排在官方
-#     0001-0062 之后）；kernel 侧追加 0064（SMP：spin-table 的
-#     cpu-release-addr 按 MMIO 寄存器处理）
-#   - u-boot 侧注入 0024（ME-A02 4G 内存三段布局）与 0025
-#     （BOOTSTD_FULL + bootflow scan -b 自动启动）到家族
+#     0001-0062 之后）。内核侧不需要 SMP 补丁：官方系列已含 0005
+#     （smp_spin_table MMIO cpu-release-addr，32 位设备映射写）；
+#     曾注入的 0064 与 0005 重复且上下文冲突，已废弃移除
+#   - u-boot 侧注入 0024（ME-A02 4G 内存三段布局）、0025
+#     （BOOTSTD_FULL + bootflow scan -b 自动启动）、0026（板卡
+#     标识 etsme-mea02）与 0027（从核 EL2 趴窝：工厂 BL31 链下
+#     从核以 EL2 进入，跳过 EL3-only 寄存器初始化）到家族
 #     patch/u-boot/v2026.10-rtd129x/（排在官方 0001-0023 后）
 #   - 不需要 u-boot fork：家族自带 mainline v2026.10 +
 #     bananapi-w2_defconfig（同 SoC）
@@ -183,24 +186,18 @@ jobs:
           cp armbian-build/config/boards/etsme-mea02.csc build/config/boards/
           # 板级 DTS 补丁（0063）注入家族现存的全部 rtd129x 补丁目录
           # （current/edge 的 KERNELPATCHDIR 由家族配置决定；遍历注入，
-          # 防止上游补丁目录改名/版本漂移导致 cp 失败）
+          # 0063 板级 DTS 两代内核目录都放）
           found=0
           for d in build/patch/kernel/archive/realtek-rtd129x-*/; do
-            cp armbian-build/patch/kernel/archive/realtek-rtd129x-7.3/0063-*.patch "$d"
-            case "$d" in
-              *-7.3/)
-                # 0064 只进 7.3：smp_spin_table.c 的 MMIO 释放寄存器适配，
-                # 上下文按 v7.3 对齐；7.4/edge 未验证，保持 0063 单板级补丁
-                cp armbian-build/patch/kernel/archive/realtek-rtd129x-7.3/0064-*.patch "$d"
-                ;;
-            esac
+            [ -d "$d" ] || continue
             found=1
-            echo "--- $d"; ls -l "$d" | tail -3
+            cp armbian-build/patch/kernel/archive/realtek-rtd129x-7.3/0063-*.patch "$d"
           done
           [ "$found" = 1 ] || { echo "::error::未找到 realtek-rtd129x 补丁目录（armbian/build pin 过旧？）"; exit 1; }
           ls -l build/config/boards/etsme-mea02.csc
           # U-Boot：ME-A02 专属补丁（0024 4G 内存三段布局 + 0025 自动
-          # 启动 BOOTSTD_FULL），追加进家族 v2026.10-rtd129x 补丁目录
+          # 启动 BOOTSTD_FULL + 0026 板卡标识 + 0027 从核 EL2 趴窝），
+          # 追加进家族 v2026.10-rtd129x 补丁目录
           # （排在官方 0001-0023 之后按序号应用）
           if [ -d build/patch/u-boot/v2026.10-rtd129x ]; then
             cp armbian-build/patch/u-boot/v2026.10-rtd129x/00*.patch \

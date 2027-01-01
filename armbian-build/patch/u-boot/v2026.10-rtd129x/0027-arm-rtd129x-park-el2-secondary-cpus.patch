@@ -1,0 +1,63 @@
+arm: rtd129x: park EL2 secondary cores without EL3 register setup
+
+ME-A02（工厂链）的从核由 BL31 warm-resume 交接，以 EL2 进入 0x20000——
+不是 BPI-W2 SD 卡加载器那种 EL3 进入。原 save_boot_params 从核路径里的
+CPUECTLR / ACTLR_EL3 / GIC 安全侧访问在 EL2 上全部触发未定义异常，从核
+死在到达标记之后、趴窝循环之前：u-boot 侧看不到 "CPUx did not start"，
+内核侧写释放寄存器后 5 秒超时 ×3，nproc=1（实测 7.3.11）。
+
+原厂 LK 对此的处理（自工厂启动区 dump 反汇编验证）：按 CurrentEL 分流，
+EL3 才做 SMPEN/ACTLR/GIC 初始化，EL2 直接进趴窝循环——全程零系统寄存器
+访问，天然 EL2 安全。fnos 移植在这块板上以同样方式四核启动（其 6.6 内核
++ 工厂 LK 趴窝，CPU1-3 Booted）。
+
+本补丁照抄该行为：EL2 从核标记到达后直接进 wfe 趴窝循环。EL3 路径
+（BPI-W2 类加载）保持原样不动。内核侧无需配合改动（板上 7.3 内核已含
+Armbian 0005 的 MMIO 释放寄存器 32 位写）。
+
+注意：内核侧此前的 0064 补丁（smp_spin_table MMIO 写移植）与 Armbian
+官方 0005 完全重复且上下文冲突，已废弃移除——单核根因不在内核写路径。
+
+diff --git a/arch/arm/mach-rtd129x/smp.S b/arch/arm/mach-rtd129x/smp.S
+--- a/arch/arm/mach-rtd129x/smp.S
++++ b/arch/arm/mach-rtd129x/smp.S
+@@ -33,8 +33,30 @@
+ 	str	w2, [x1, x0, lsl #2]
+ 	dsb	sy
+ 
++	/*
++	 * ME-A02: the factory boot chain hands the secondary cores over
++	 * from the BL31 warm-resume at EL2, not at EL3 like the BPI-W2
++	 * SD-card loader. Every register access in the setup below
++	 * (CPUECTLR, ACTLR_EL3, the GIC secure side) traps at EL2 and
++	 * loses the core before it ever reaches the hold loop, so Linux
++	 * times out bringing it up and the system runs single-core
++	 * (5-second timeouts, "CPUx: failed to come online").
++	 *
++	 * Run the setup only when we really start at EL3. The vendor LK
++	 * for this board does exactly that and parks EL2 cores straight
++	 * into the hold loop (verified against the factory boot-area
++	 * dump); the kernel sets the rest up itself - the fnos port on
++	 * this exact board boots four cores that way.
++	 */
++	mrs	x6, CurrentEL
++	cmp	x6, #0xc
++	b.eq	4f
++
++	/* at EL2: hold immediately, no system-register setup at all */
++	b	5f
++
+ 	/* the per-core setup that U-Boot's start code does for CPU 0 */
+-	ldr	x0, =CONFIG_COUNTER_FREQUENCY
++4:	ldr	x0, =CONFIG_COUNTER_FREQUENCY
+ 	msr	cntfrq_el0, x0
+ 	mrs	x0, S3_1_c15_c2_1		/* CPUECTLR_EL1 */
+ 	orr	x0, x0, #0x40			/* SMPEN: coherency */
+@@ -52,6 +74,7 @@
+ 	adr	x4, rtd129x_secondary_el2
+ 	mov	x5, #1				/* ES_TO_AARCH64 */
+ 	bl	armv8_switch_to_el2
++5:
+ ENDPROC(save_boot_params)
+ 
+ rtd129x_secondary_el2:
